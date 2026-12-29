@@ -18,9 +18,8 @@ $isAr = lang() === 'ar';
 $isSuper = is_superadmin();
 $action = $_GET['a'] ?? 'list';
 
-// Core modules keep the application reachable. Disabling one of these could
-// lock every user (including the SuperAdmin) out of the UI.
-$protectedModules = ['home', 'appmodules', 'ess', 'notifications', 'attpermissions', 'userprofile'];
+// Modules flagged 'system' => true in their info.php can never be disabled:
+// they keep the application reachable (home, ess, notifications, users, ...).
 
 if (!function_exists('appmodules_redirect')) {
     function appmodules_redirect(): void
@@ -51,15 +50,18 @@ if ($action === 'toggle') {
     if (!preg_match('/^[a-z0-9_-]+$/i', $folder)) {
         appmodules_error($isAr ? 'اسم مجلد غير صالح.' : 'Invalid module folder.');
     }
-    if (in_array($folder, $protectedModules, true)) {
-        appmodules_error($isAr
-            ? 'لا يمكن تعطيل هذه الوحدة لأنها أساسية لعمل التطبيق.'
-            : 'This core module cannot be disabled.');
-    }
 
     $infoFile = dirname(__DIR__) . '/' . $folder . '/info.php';
     if (!is_file($infoFile)) {
         appmodules_error($isAr ? 'الوحدة غير موجودة.' : 'Module not found.');
+    }
+
+    $targetModule = get_module($folder);
+    $isSystemModule = !empty($targetModule['system']);
+    if ($isSystemModule && !$enabled) {
+        appmodules_error($isAr
+            ? 'لا يمكن تعطيل هذه الوحدة لأنها وحدة نظام.'
+            : 'This module cannot be disabled because it is a system module.');
     }
 
     $content = file_get_contents($infoFile);
@@ -208,6 +210,7 @@ if ($search !== '') {
         <th><?= $isAr ? 'المجلد' : 'Folder' ?></th>
         <th><?= $isAr ? 'المجموعة' : 'Group' ?></th>
         <th><?= $isAr ? 'الترتيب' : 'Order' ?></th>
+        <th><?= $isAr ? 'النوع' : 'Type' ?></th>
         <th><?= $isAr ? 'الحالة' : 'Status' ?></th>
         <?php if ($isSuper): ?><th><?= $isAr ? 'التحكم' : 'Actions' ?></th><?php endif; ?>
     </tr>
@@ -216,7 +219,7 @@ if ($search !== '') {
     <?php foreach ($modules as $i => $m):
         $folder = (string)($m['folder'] ?? '');
         $enabled = (!array_key_exists('enabled', $m) || !empty($m['enabled'])) ? 1 : 0;
-        $isProtected = in_array($folder, $protectedModules, true);
+        $isSystem = !empty($m['system']);
     ?>
     <tr>
         <td><?= $i + 1 ?></td>
@@ -228,6 +231,13 @@ if ($search !== '') {
         <td><?= htmlspecialchars($isAr ? ($m['group_ar'] ?? $m['group'] ?? '') : ($m['group'] ?? '')) ?></td>
         <td><?= (int)($m['order'] ?? 0) ?></td>
         <td>
+            <?php if ($isSystem): ?>
+                <span class="badge bg-dark"><i class="bi bi-lock me-1"></i><?= $isAr ? 'نظام' : 'System' ?></span>
+            <?php else: ?>
+                <span class="badge bg-light text-dark"><?= $isAr ? 'عادية' : 'Regular' ?></span>
+            <?php endif; ?>
+        </td>
+        <td>
             <?php if ($enabled): ?>
                 <span class="badge bg-success"><?= $isAr ? 'مفعّلة' : 'Enabled' ?></span>
             <?php else: ?>
@@ -236,8 +246,8 @@ if ($search !== '') {
         </td>
         <?php if ($isSuper): ?>
         <td>
-            <?php if ($isProtected): ?>
-                <span class="badge bg-light text-dark" title="<?= $isAr ? 'وحدة أساسية لا يمكن تعطيلها' : 'Core module; cannot be disabled' ?>">
+            <?php if ($isSystem && $enabled): ?>
+                <span class="badge bg-light text-dark" title="<?= $isAr ? 'وحدة نظام لا يمكن تعطيلها' : 'System module; cannot be disabled' ?>">
                     <i class="bi bi-lock me-1"></i><?= $isAr ? 'أساسية' : 'Required' ?>
                 </span>
             <?php elseif ($enabled): ?>

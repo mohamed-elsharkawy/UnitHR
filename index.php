@@ -18,6 +18,35 @@ if (!defined('UNITHR_ENTRY')) {
     define('UNITHR_ENTRY', true);
 }
 
+// Nested output buffer: adds the CSRF token to every rendered POST form so
+// existing forms need no per-form changes. Binary exports are passed through.
+ob_start('uhr_csrf_inject');
+
+// CSRF gate for POST requests (the API and installer are separate entry points).
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && !csrf_verify()) {
+    http_response_code(403);
+    header('Content-Type: text/html; charset=utf-8');
+    echo '<!DOCTYPE html><html lang="' . htmlspecialchars(lang()) . '" dir="' . dir_attr() . '"><head><meta charset="UTF-8"><title>UnitHR</title></head>'
+        . '<body style="font-family:sans-serif;text-align:center;padding:60px">'
+        . '<h2>403</h2>'
+        . '<p>انتهت صلاحية الجلسة أو أن الطلب غير موثوق. أعد تحميل الصفحة وحاول مرة أخرى.</p>'
+        . '<p>Your session expired or the request was not trusted. Reload the page and try again.</p>'
+        . '<p><a href="./">UnitHR</a></p></body></html>';
+    exit;
+}
+
+// CSRF for legacy mutating GET links (?a=del, ?a=toggle, ...): require a
+// same-origin request so another site cannot trigger them.
+if ($_SERVER['REQUEST_METHOD'] === 'GET' && uhr_is_mutating_get($_GET['a'] ?? '') && !uhr_same_origin_request()) {
+    http_response_code(403);
+    header('Content-Type: text/html; charset=utf-8');
+    echo '<!DOCTYPE html><html><head><meta charset="UTF-8"><title>UnitHR</title></head>'
+        . '<body style="font-family:sans-serif;text-align:center;padding:60px">'
+        . '<h2>403</h2><p>Cross-site request blocked. / تم حظر طلب من موقع آخر.</p>'
+        . '<p><a href="./">UnitHR</a></p></body></html>';
+    exit;
+}
+
 // Handle language switch
 if (!empty($_GET['lang'])) {
     $_SESSION[UHR_SESSION_KEY]['lang'] = in_array($_GET['lang'], ['ar', 'en']) ? $_GET['lang'] : 'ar';
@@ -48,24 +77,6 @@ if ($action === 'login') {
     if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $res = attempt_login($_POST['login'] ?? '', $_POST['password'] ?? '', $_POST['otp'] ?? '');
         if ($res['ok']) {
-            if (!empty($res['otp_setup_required'])) {
-                // First-time login: establish a partial session and redirect to OTP setup page
-                $_SESSION[UHR_SESSION_KEY]['otp_setup_required'] = 1;
-                $_SESSION[UHR_SESSION_KEY]['user_id'] = (int)($res['user']['id'] ?? 0);
-                $_SESSION[UHR_SESSION_KEY]['user_permissions'] = $_SESSION[UHR_SESSION_KEY]['otp_setup_perms'] ?? [];
-                $_SESSION[UHR_SESSION_KEY]['user'] = [
-                    'id' => (int)($res['user']['id'] ?? 0),
-                    'username' => $res['user']['username'] ?? '',
-                    'username_ar' => $res['user']['username'] ?? '',
-                    'email' => $res['user']['email'] ?? '',
-                    'is_superadmin' => !empty($res['user']['is_superadmin']) ? 1 : 0,
-                    'is_admin' => !empty($res['user']['is_admin']) ? 1 : 0,
-                    'is_hradmin' => !empty($_SESSION[UHR_SESSION_KEY]['user_permissions']['_is_hradmin']) ? 1 : 0,
-                    'is_hruser' => !empty($_SESSION[UHR_SESSION_KEY]['user_permissions']['_is_hruser']) ? 1 : 0,
-                ];
-                header('Location: ?action=setup-otp');
-                exit;
-            }
             $_SESSION[UHR_SESSION_KEY]['otp_verified'] = 1;
             // Redirect employees to ESS, admins to dashboard
             $redirectModule = is_app_staff() ? '' : 'ess';
@@ -170,86 +181,10 @@ if ($action === 'otp') {
     exit;
 }
 
-// OTP setup page (first-time login for admins/HR staff)
+// OTP setup moved into the My Profile module (per-user opt-in).
 if ($action === 'setup-otp') {
     require_login();
-    if (empty($_SESSION[UHR_SESSION_KEY]['otp_setup_required'])) {
-        header('Location: ./');
-        exit;
-    }
-    $uid = (int)($_SESSION[UHR_SESSION_KEY]['otp_force_setup_user'] ?? current_user_id());
-    $user = fetchRow("SELECT id, username, email, otp_secret, otp_enabled FROM " . table('users') . " WHERE id=? AND omitted=0 LIMIT 1", [$uid]);
-    if (!$user) {
-        header('Location: ./');
-        exit;
-    }
-    if (empty($user['otp_secret'])) {
-        $newSecret = otp_generate_secret();
-        q("UPDATE " . table('users') . " SET otp_secret = ? WHERE id = ?", [$newSecret, $uid]);
-        $user['otp_secret'] = $newSecret;
-    }
-    $qrUri = otp_provisioning_uri($user['otp_secret'], $user['username'], 'UnitHR');
-    require_once __DIR__ . '/includes/qrcode.php';
-    $qrSvg = qr_svg($qrUri, 4);
-    if ($_SERVER['REQUEST_METHOD'] === 'POST') {
-        $code = trim($_POST['otp_code'] ?? '');
-        if (otp_verify($user['otp_secret'], $code)) {
-            q("UPDATE " . table('users') . " SET otp_enabled = 1 WHERE id = ?", [$uid]);
-            $_SESSION[UHR_SESSION_KEY]['otp_setup_required'] = 0;
-            $fullUser = fetchRow("SELECT * FROM " . table('users') . " WHERE id=? AND omitted=0 LIMIT 1", [$uid]);
-            $perms = $_SESSION[UHR_SESSION_KEY]['otp_setup_perms'] ?? ($_SESSION[UHR_SESSION_KEY]['user_permissions'] ?? []);
-            unset($_SESSION[UHR_SESSION_KEY]['otp_force_setup_user'], $_SESSION[UHR_SESSION_KEY]['otp_setup_perms']);
-            if ($fullUser) {
-                complete_login($fullUser, $perms, true);
-            } else {
-                $_SESSION[UHR_SESSION_KEY]['otp_verified'] = 1;
-            }
-            set_flash('success', 'OTP authenticator configured successfully.');
-            header('Location: ./');
-            exit;
-        } else {
-            set_flash('error', 'Invalid OTP code. Try again.');
-        }
-    }
-    include __DIR__ . '/includes/header.php';
-    ?>
-<div class="row justify-content-center">
-    <div class="col-md-6 col-lg-5">
-        <div class="card shadow">
-            <div class="card-body p-4">
-                <div class="text-center mb-4">
-                    <h2 class="card-title"><i class="bi bi-qr-code me-2"></i><?= lang() === 'ar' ? 'إعداد المصادقة الثنائية (OTP)' : 'OTP Authenticator Setup' ?></h2>
-                </div>
-                <p class="text-center mb-3"><?= lang() === 'ar' ? 'افتح تطبيق المصادقة (Google / Microsoft / FreeOTP / Oracle) واطبع الرمز التالي:' : 'Open your authenticator app (Google / Microsoft / FreeOTP / Oracle Authenticator) and scan the QR code:' ?></p>
-                <div class="text-center mb-3">
-                    <div class="mb-2"><?= $qrSvg ?></div>
-                    <div class="alert alert-info mt-2">
-                        <strong><?= lang() === 'ar' ? 'مفتاح السر (سري):' : 'Secret Key (keep private):' ?></strong>
-                        <?= htmlspecialchars($user['otp_secret']) ?>
-                    </div>
-                    <div class="mb-2 text-muted small">
-                        <?= lang() === 'ar' ? 'امسح رمز QR أعلاه بتطبيق المصادقة (Google / Microsoft / FreeOTP / Oracle). works offline (no internet needed).' : 'Scan the QR code above with your authenticator app (Google / Microsoft / FreeOTP / Oracle). Works offline.' ?>
-                    </div>
-                </div>
-                <?php if ($flash = get_flash()): ?>
-                <div class="alert alert-<?= $flash['type'] === 'error' ? 'danger' : $flash['type'] ?>"><?= htmlspecialchars($flash['msg']) ?></div>
-                <?php endif; ?>
-                <form method="post" action="?action=setup-otp">
-                    <div class="mb-3">
-                        <label class="form-label"><?= lang() === 'ar' ? 'رمز التحقق (6 أرقام)' : 'Verification Code (6 digits)' ?></label>
-                        <input type="text" name="otp_code" class="form-control" maxlength="6" required autofocus>
-                    </div>
-                    <div class="d-grid gap-2">
-                        <button type="submit" class="btn btn-primary btn-lg"><?= lang() === 'ar' ? 'تفعيل وتسجيل الدخول' : 'Enable &amp; Login' ?></button>
-                    </div>
-                </form>
-                <div class="text-center mt-3 text-muted small"><?= lang() === 'ar' ? 'الرمز يتغير كل 30 ثانية.' : 'Code changes every 30 seconds.' ?></div>
-            </div>
-        </div>
-    </div>
-</div>
-    <?php
-    include __DIR__ . '/includes/footer.php';
+    header('Location: ?module=userprofile#profile-otp');
     exit;
 }
 
@@ -286,11 +221,43 @@ if (!is_superadmin() && !(current_user() && !empty(current_user()['is_admin'])))
 
 // Disabled modules are hidden from the menu; also block direct URLs.
 // "home" is never blocked here, otherwise a disabled dashboard would loop.
+// System modules (info.php 'system' => true) cannot be disabled.
 $cm = current_module();
 if ($cm !== 'home') {
     $cmInfo = get_module($cm);
-    if ($cmInfo !== null && array_key_exists('enabled', $cmInfo) && empty($cmInfo['enabled'])) {
+    if ($cmInfo !== null && empty($cmInfo['system']) && array_key_exists('enabled', $cmInfo) && empty($cmInfo['enabled'])) {
         set_flash('error', lang() === 'ar' ? 'هذه الوحدة معطلة.' : 'This module is disabled.');
+        header('Location: ?module=home');
+        exit;
+    }
+}
+
+// Action-level authorization: a module view permission alone must not allow
+// add/edit/delete actions. Self-service modules manage their own scoping.
+$selfServiceModules = ['ess', 'notifications', 'attpermissions', 'userprofile', 'home'];
+$actionName = strtolower((string)($_GET['a'] ?? ''));
+$isPostRequest = $_SERVER['REQUEST_METHOD'] === 'POST';
+if (($isPostRequest || $actionName !== '') && !in_array(current_module(), $selfServiceModules, true)) {
+    $needed = null;
+    if (preg_match('/^(add|.*_add)$/', $actionName)) {
+        $needed = 'add';
+    } elseif (preg_match('/^(edit|.*_edit)$/', $actionName)) {
+        $needed = 'edit';
+    } elseif (preg_match('/^(del|delete|omit|remove|.*_del|.*_delete|.*_omit)$/', $actionName)) {
+        $needed = 'del';
+    }
+    $gateModule = current_module();
+    if ($needed !== null) {
+        $denied = !user_can($gateModule, $needed);
+    } elseif ($isPostRequest) {
+        // Custom mutation action: require at least one mutation permission.
+        $denied = !user_can($gateModule, 'add') && !user_can($gateModule, 'edit')
+            && !user_can($gateModule, 'del') && !user_can($gateModule, 'admin');
+    } else {
+        $denied = false;
+    }
+    if ($denied) {
+        set_flash('error', lang() === 'ar' ? 'ليس لديك صلاحية لهذا الإجراء.' : 'You do not have permission for this action.');
         header('Location: ?module=home');
         exit;
     }

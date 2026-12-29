@@ -41,3 +41,4 @@ node_modules/
 
 # Sensitive files
 includes/config.local.php
+includes/installed.lock

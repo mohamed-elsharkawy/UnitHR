@@ -1,4 +1,4 @@
-<aside id="sidebar" class="sidebar bg-dark" style="overflow-y: auto; max-height: calc(100vh - 120px);">
+<aside id="sidebar" class="sidebar bg-dark" style="overflow-y: auto;">
         <div class="sidebar-header p-3 border-bottom border-secondary d-flex align-items-center justify-content-end">
             <button class="btn btn-outline-light btn-sm sidebar-toggle" type="button" onclick="toggleSidebar()"><i class="bi bi-layout-sidebar"></i></button>
         </div>
@@ -9,8 +9,8 @@
                     foreach ($group['modules'] as $m) {
                         $f = $m['folder'];
                         if (!isset($routesByFolder[$f])) { continue; }
-                        // "My Profile" is rendered as the last link below the
-                        // groups, not inside the Account group.
+                        // "My Profile" is reached from the navbar, not the
+                        // sidebar, so it is not rendered inside the Account group.
                         if ($f === 'userprofile') { continue; }
                         // Permission filter: signed-in users only see modules they
                         // can view. Self-service modules (dashboard, ESS, personal
@@ -59,16 +59,4 @@
                     <?php endif; ?>
                 <?php endforeach; ?>
             </nav>
-        <?php $profileRoute = $routesByFolder['userprofile'] ?? null; ?>
-        <?php if ($profileRoute): ?>
-        <div class="border-top border-secondary mt-2 pt-2 pb-3">
-            <ul class="nav flex-column">
-                <li class="nav-item">
-                    <a class="nav-link<?= current_module() === 'userprofile' ? ' active' : '' ?>" href="<?= htmlspecialchars($profileRoute['url']) ?>">
-                        <?php if (!empty($profileRoute['icon'])): ?><i class="<?= htmlspecialchars($profileRoute['icon']) ?> me-1">&nbsp;</i><?php endif; ?><?= htmlspecialchars(mod_display_name('userprofile', $profileRoute)) ?>
-                    </a>
-                </li>
-            </ul>
-        </div>
-        <?php endif; ?>
     </aside>

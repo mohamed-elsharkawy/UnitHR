@@ -1,0 +1,24 @@
+# UnitHR web root hardening (Apache). Requires AllowOverride.
+Options -Indexes
+
+# Never serve source dumps, documentation, scripts or lock files.
+<FilesMatch "(?i)\.(sql|md|cmd|bat|log|lock|ini|bak|old|orig|sh)$">
+    <IfModule mod_authz_core.c>
+        Require all denied
+    </IfModule>
+    <IfModule !mod_authz_core.c>
+        Order allow,deny
+        Deny from all
+    </IfModule>
+</FilesMatch>
+
+# Never serve dotfiles (.gitignore, .htaccess, ...).
+<FilesMatch "^\.">
+    <IfModule mod_authz_core.c>
+        Require all denied
+    </IfModule>
+    <IfModule !mod_authz_core.c>
+        Order allow,deny
+        Deny from all
+    </IfModule>
+</FilesMatch>

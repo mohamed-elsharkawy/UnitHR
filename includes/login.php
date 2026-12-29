@@ -8,12 +8,10 @@ $error = $_SESSION[UHR_SESSION_KEY]['login_error'] ?? '';
 unset($_SESSION[UHR_SESSION_KEY]['login_error']);
 $otpRequired = !empty($_SESSION[UHR_SESSION_KEY]['otp_required']);
 unset($_SESSION[UHR_SESSION_KEY]['otp_required']);
-$otpSetup = !empty($_SESSION[UHR_SESSION_KEY]['otp_setup_required']);
-unset($_SESSION[UHR_SESSION_KEY]['otp_setup_required']);
 
 // Determine which tab to show
 $activeTab = 'employees';
-if ($otpRequired || $otpSetup) {
+if ($otpRequired) {
     $activeTab = 'admins';
 }
 ?>
@@ -77,13 +75,13 @@ if ($otpRequired || $otpSetup) {
                                 <label class="form-label"><?= $isAr ? 'كلمة المرور' : 'Password' ?></label>
                                 <input type="password" name="password" class="form-control" required>
                             </div>
-                            <!-- OTP is now a separate step (verify-otp page) -->
+                            <!-- OTP is a separate step only when enabled on the account (verify-otp page) -->
                             <div class="d-grid gap-2">
-                                <button type="submit" class="btn btn-primary btn-lg"><?= $otpSetup ? ($isAr ? 'تفعيل OTP' : 'Verify &amp; Setup OTP') : ($isAr ? 'تسجيل دخول' : 'Login') ?></button>
+                                <button type="submit" class="btn btn-primary btn-lg"><?= $isAr ? 'تسجيل دخول' : 'Login' ?></button>
                             </div>
                         </form>
                         <div class="text-center mt-3 text-muted small">
-                            <?= $isAr ? 'المشرفون ومدراء الموارد البشرية يتطلبون رمز OTP من تطبيق مصادقة.' : 'Admins &amp; HR staff require OTP from an authenticator app.' ?>
+                            <?= $isAr ? 'إذا كان OTP مفعّلاً على حسابك سيُطلب منك رمز التحقق في الخطوة التالية. يمكنك تفعيله أو تعطيله من ملفك الشخصي.' : 'If OTP is enabled on your account, a verification code is requested in the next step. Enable or disable it from My Profile.' ?>
                         </div>
                     </div>
                 </div>

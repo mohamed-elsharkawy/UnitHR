@@ -132,7 +132,7 @@ function notifications_delete($id, $userid = null) {
  */
 function notifications_insert_for_user($userid, array $payload) {
     $userid = (int)$userid;
-    if ($uid <= 0 || !notifications_table_exists()) {
+    if ($userid <= 0 || !notifications_table_exists()) {
         return false;
     }
     $u = current_user();
@@ -145,25 +145,25 @@ function notifications_insert_for_user($userid, array $payload) {
          (rguid, userid, empid, scope, scopevalue, title, titlear, message, messagear,
           link, module, refid, isread, dtadded, addedbyid, addedby, addedbyname,
            addedbynamear, omitted)
-         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,NOW(),?,?,?,?,?,0)",
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,NOW(),?,?,?,?,0)",
         [
             bin2hex(random_bytes(16)),
             $userid,
-            !empty($data['empid']) ? (int)$data['empid'] : null,
-            $data['scope'] ?? 'user',
-            $data['scopevalue'] ?? null,
-            (string)($data['title'] ?? 'Notification'),
-            (string)($data['titlear'] ?? ($data['title'] ?? 'إشعار')),
-            (string)($data['message'] ?? ''),
-            (string)($data['messagear'] ?? ($data['message'] ?? '')),
-            $data['link'] ?? null,
-            $data['module'] ?? null,
-            !empty($data['refid']) ? (int)$data['refid'] : null,
+            !empty($payload['empid']) ? (int)$payload['empid'] : null,
+            $payload['scope'] ?? 'user',
+            $payload['scopevalue'] ?? null,
+            (string)($payload['title'] ?? 'Notification'),
+            (string)($payload['titlear'] ?? ($payload['title'] ?? 'إشعار')),
+            (string)($payload['message'] ?? ''),
+            (string)($payload['messagear'] ?? ($payload['message'] ?? '')),
+            $payload['link'] ?? null,
+            $payload['module'] ?? null,
+            !empty($payload['refid']) ? (int)$payload['refid'] : null,
+            0,
             $byId,
             $by,
             $byName,
             $byName,
-            0,
         ]
     );
 }
@@ -188,12 +188,114 @@ function notifications_send_to_users(array $userids, array $payload) {
 }
 
 /**
+ * Send one notification to a scope of recipients.
+ *
+ * Scopes:
+ *   user   - $scopeValue is a single user id
+ *   global - every active user account
+ *   group  - $scopeValue is 'hr' (app/HR staff) or 'employees' (everyone else)
+ *
+ * @return int number of recipient rows inserted.
+ */
+function notifications_send_scope($scope, $scopeValue = null, array $payload = []) {
+    if (!notifications_table_exists()) {
+        return 0;
+    }
+    $scope = strtolower((string)$scope);
+
+    if ($scope === 'user') {
+        $uid = (int)($scopeValue ?? 0);
+        return $uid > 0 ? notifications_send_to_users([$uid], $payload) : 0;
+    }
+
+    if ($scope === 'global') {
+        $rows = fetchAll("SELECT id FROM " . table('users') . " WHERE omitted = 0");
+        return notifications_send_to_users(array_column($rows ?: [], 'id'), $payload);
+    }
+
+    if ($scope === 'group') {
+        $isHr = strcasecmp((string)($scopeValue ?? ''), 'hr') === 0;
+        // Staff = is_admin / is_superadmin on the row, or any permission record
+        // flagged isadmin / ishradmin / ishruser.
+        $staffRows = fetchAll(
+            "SELECT DISTINCT u.id FROM " . table('users') . " u
+             LEFT JOIN " . table('user_permissions') . " up ON up.user_id = u.id AND up.omitted = 0
+             LEFT JOIN " . table('permissions') . " p ON p.id = up.permission_id AND p.omitted = 0
+             WHERE u.omitted = 0
+               AND (u.is_admin = 1 OR u.is_superadmin = 1
+                    OR p.isadmin = 1 OR p.ishradmin = 1 OR p.ishruser = 1)"
+        );
+        $staffIds = array_flip(array_map('intval', array_column($staffRows ?: [], 'id')));
+        $allRows = fetchAll("SELECT id FROM " . table('users') . " WHERE omitted = 0");
+        $target = [];
+        foreach ($allRows as $r) {
+            $uid = (int)$r['id'];
+            $isStaff = isset($staffIds[$uid]);
+            if ($isStaff === $isHr) {
+                $target[] = $uid;
+            }
+        }
+        return notifications_send_to_users($target, $payload);
+    }
+
+    return 0;
+}
+
+/**
  * Send one notification to all employees.
  */
 function notifications_notify_employees(array $payload) {
     $emps = fetchAll("SELECT id FROM " . table('employeesmain') . " WHERE omitted = 0");
     $ids = array_map('intval', array_column($emps, 'id'));
     return notifications_send_to_users($ids, $payload);
+}
+
+/**
+ * Find the login account linked to an employee record.
+ *
+ * Linkage mirrors find_employee_for_user() in the reverse direction:
+ *   - users.username = employeesmain.nid
+ *   - users.username = employeesmain.insuranceid
+ *   - LOWER(users.email) = LOWER(employeesmain.email)
+ *
+ * @return int user id, or 0 when no account is linked.
+ */
+function notifications_user_id_for_employee($empid) {
+    $emp = fetchRow(
+        "SELECT id, email, nid, insuranceid FROM " . table('employeesmain') . "
+         WHERE id = ? AND omitted = 0 LIMIT 1",
+        [(int)$empid]
+    );
+    if (!$emp) {
+        return 0;
+    }
+    $where = [];
+    $params = [];
+    $nid = trim((string)($emp['nid'] ?? ''));
+    $ins = trim((string)($emp['insuranceid'] ?? ''));
+    $email = trim((string)($emp['email'] ?? ''));
+    if ($nid !== '') {
+        $where[] = 'username = ?';
+        $params[] = $nid;
+    }
+    if ($ins !== '' && $ins !== $nid) {
+        $where[] = 'username = ?';
+        $params[] = $ins;
+    }
+    if ($email !== '') {
+        $where[] = 'LOWER(email) = ?';
+        $params[] = strtolower($email);
+    }
+    if (empty($where)) {
+        return 0;
+    }
+    // Prefer a NID match, then insurance id, then email, by id stability.
+    $sql = "SELECT id FROM " . table('users') . "
+            WHERE omitted = 0 AND (" . implode(' OR ', $where) . ")
+            ORDER BY id
+            LIMIT 1";
+    $row = fetchRow($sql, $params);
+    return (int)($row['id'] ?? 0);
 }
 
 /**

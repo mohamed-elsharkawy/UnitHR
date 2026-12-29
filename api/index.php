@@ -22,14 +22,22 @@ declare(strict_types=1);
 $root = dirname(__DIR__);
 require_once $root . '/includes/db.php';
 
-// Minimal config defaults (avoid session dependency)
-$DB_HOST = $_ENV['DB_HOST'] ?? $_SERVER['DB_HOST'] ?? '127.0.0.1';
-$DB_PORT = (int)($_ENV['DB_PORT'] ?? $_SERVER['DB_PORT'] ?? 3306);
-$DB_USER = $_ENV['DB_USER'] ?? $_SERVER['DB_USER'] ?? 'root';
-$DB_PASS = $_ENV['DB_PASS'] ?? $_SERVER['DB_PASS'] ?? 'AdminNewp@ss01';
-$DB_NAME = $_ENV['DB_NAME'] ?? $_SERVER['DB_NAME'] ?? 'unithr';
-$DB_PREFIX = $_ENV['DB_PREFIX'] ?? $_SERVER['DB_PREFIX'] ?? 'uhr_';
+// Local secrets (includes/config.local.php) are shared with the web app;
+// environment variables take precedence. Nothing secret is hardcoded here.
+$localConfig = [];
+if (is_file($root . '/includes/config.local.php')) {
+    $loaded = include $root . '/includes/config.local.php';
+    if (is_array($loaded)) $localConfig = $loaded;
+}
+
+$DB_HOST = $_ENV['DB_HOST'] ?? $_SERVER['DB_HOST'] ?? (string)($localConfig['dbhost'] ?? '127.0.0.1');
+$DB_PORT = (int)($_ENV['DB_PORT'] ?? $_SERVER['DB_PORT'] ?? ($localConfig['dbport'] ?? 3306));
+$DB_USER = $_ENV['DB_USER'] ?? $_SERVER['DB_USER'] ?? (string)($localConfig['dbuser'] ?? 'root');
+$DB_PASS = $_ENV['DB_PASS'] ?? $_SERVER['DB_PASS'] ?? (string)($localConfig['dbpass'] ?? '');
+$DB_NAME = $_ENV['DB_NAME'] ?? $_SERVER['DB_NAME'] ?? (string)($localConfig['dbname'] ?? 'unithr');
+$DB_PREFIX = $_ENV['DB_PREFIX'] ?? $_SERVER['DB_PREFIX'] ?? (string)($localConfig['dbprefix'] ?? 'uhr_');
 $API_KEY  = $_ENV['API_KEY']  ?? $_SERVER['API_KEY']  ?? '';
+$API_SECRET = $_ENV['API_SECRET'] ?? $_SERVER['API_SECRET'] ?? (string)($localConfig['apisecret'] ?? '');
 
 if (!function_exists('app')) {
     function app($key, $default = null) { return $default; }
@@ -52,15 +60,34 @@ try {
 }
 
 // ---------- Helpers ----------
+/**
+ * CORS: only echo back an Origin that belongs to this installation. The old
+ * wildcard let any website read API responses in a browser.
+ */
+function api_cors() {
+    $origin = (string)($_SERVER['HTTP_ORIGIN'] ?? '');
+    $host = (string)($_SERVER['HTTP_HOST'] ?? '');
+    if ($origin === '' || $host === '') return;
+    $oHost = (string)parse_url($origin, PHP_URL_HOST);
+    $oPort = parse_url($origin, PHP_URL_PORT);
+    $hHost = explode(':', $host)[0];
+    $hPort = explode(':', $host)[1] ?? null;
+    $portMatches = (!$oPort && (!$hPort || $hPort === '80' || $hPort === '443')) || ((string)$oPort === (string)$hPort);
+    if ($oHost !== '' && strcasecmp($oHost, $hHost) === 0 && $portMatches) {
+        header('Access-Control-Allow-Origin: ' . $origin);
+        header('Vary: Origin');
+        header('Access-Control-Allow-Methods: GET, POST, PUT, DELETE, OPTIONS');
+        header('Access-Control-Allow-Headers: Content-Type, Authorization, X-API-Key, X-API-Token');
+    }
+}
+
 function json_out($success, $message = '', $data = null, $code = 200, $meta = null) {
     http_response_code($code);
     header('Content-Type: application/json; charset=utf-8');
     header('X-Content-Type-Options: nosniff');
     header('Cache-Control: no-store, no-cache, must-revalidate, private');
     header('Pragma: no-cache');
-    header('Access-Control-Allow-Origin: *');
-    header('Access-Control-Allow-Methods: GET, POST, PUT, DELETE, OPTIONS');
-    header('Access-Control-Allow-Headers: Content-Type, Authorization, X-API-Key, X-API-Token');
+    api_cors();
     $out = ['success' => (bool)$success, 'message' => $message, 'data' => $data];
     if ($meta !== null) $out['meta'] = $meta;
     echo json_encode($out, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
@@ -198,49 +225,85 @@ function ensure_api_token($user) {
 
 function verify_user($username, $password) {
     global $pdo;
+    $username = trim((string)$username);
+    if ($username === '' || (string)$password === '') return null;
+    if (api_login_failures($username) >= 10) return null; // brute-force throttle
     $st = $pdo->prepare("SELECT * FROM " . table('users') . " WHERE username = ? AND omitted = 0 LIMIT 1");
     $st->execute([$username]);
     $u = $st->fetch();
-    if (!$u) return null;
+    if (!$u) { api_log_login_failure($username); return null; }
     // Passwords must be stored with password_hash(). Plaintext fallback was
     // removed because it defeats the purpose of hashing credentials.
-    return password_verify((string)$password, (string)$u['password']) ? $u : null;
+    if (!password_verify((string)$password, (string)$u['password'])) {
+        api_log_login_failure($username);
+        return null;
+    }
+    return $u;
+}
+
+/** Failed API logins for this username/IP in the last 15 minutes. */
+function api_login_failures($username) {
+    global $pdo;
+    $st = $pdo->prepare("SELECT COUNT(*) FROM " . table('accesslog') . "
+        WHERE success = 0 AND login_time >= (NOW() - INTERVAL 15 MINUTE)
+          AND (username = ? OR ip = ?)");
+    $st->execute([(string)$username, $_SERVER['REMOTE_ADDR'] ?? '0.0.0.0']);
+    return (int)$st->fetchColumn();
+}
+
+function api_log_login_failure($username) {
+    global $pdo;
+    $now = date('Y-m-d H:i:s');
+    $pdo->prepare("INSERT INTO " . table('accesslog') . "
+        (rguid, username, ip, useragent, login_time, success, reason, dtadded, omitted)
+        VALUES (?,?,?,?,?,0,'Failed API login',?,0)")
+        ->execute([
+            bin2hex(random_bytes(16)),
+            mb_substr((string)$username, 0, 200),
+            $_SERVER['REMOTE_ADDR'] ?? '0.0.0.0',
+            mb_substr($_SERVER['HTTP_USER_AGENT'] ?? '', 0, 500),
+            $now,
+            $now,
+        ]);
 }
 
 function issue_token($user) {
+    global $API_SECRET;
+    if ((string)$API_SECRET === '') return null; // fail closed: no secret, no signed tokens
     $payload = json_encode([
         'id' => (int)$user['id'],
         'username' => $user['username'],
         'ts' => time(),
         'tk' => api_token_hash($user['api_token'] ?? ''),
     ]);
-    $secret = $_ENV['API_SECRET'] ?? $_SERVER['API_SECRET'] ?? 'UnitHR-API-Secret-Change-Me';
-    $sig = hash_hmac('sha256', $payload, $secret);
+    $sig = hash_hmac('sha256', $payload, (string)$API_SECRET);
     return base64_encode($payload . '.' . $sig);
 }
 
 function verify_token($token) {
-    global $pdo;
-    $secret = $_ENV['API_SECRET'] ?? $_SERVER['API_SECRET'] ?? 'UnitHR-API-Secret-Change-Me';
+    global $pdo, $API_SECRET;
+    if ((string)$API_SECRET === '') return null;
     $dec = base64_decode($token, true);
     if ($dec === false) return null;
     $pos = strrpos($dec, '.');
     if ($pos === false) return null;
     $payload = substr($dec, 0, $pos);
     $sig = substr($dec, $pos + 1);
-    if (!hash_equals(hash_hmac('sha256', $payload, $secret), $sig)) return null;
+    if (!hash_equals(hash_hmac('sha256', $payload, (string)$API_SECRET), $sig)) return null;
     $data = json_decode($payload, true);
     if (!is_array($data) || empty($data['id'])) return null;
     // token expiry: 24h
     if (time() - ($data['ts'] ?? 0) > 86400) return null;
     // The signed token is only valid while the account's current API token
     // matches the one it was issued against. Rotating the token revokes it.
-    $st = $pdo->prepare("SELECT id, username, api_token FROM " . table('users') . " WHERE id = ? AND omitted = 0 LIMIT 1");
+    $st = $pdo->prepare("SELECT id, username, api_token, is_admin, is_superadmin FROM " . table('users') . " WHERE id = ? AND omitted = 0 LIMIT 1");
     $st->execute([(int)$data['id']]);
     $user = $st->fetch();
     if (!$user || empty($user['api_token'])) return null;
     if (!hash_equals(api_token_hash($user['api_token']), (string)($data['tk'] ?? ''))) return null;
     $data['username'] = $user['username'];
+    $data['is_admin'] = (int)$user['is_admin'];
+    $data['is_superadmin'] = (int)$user['is_superadmin'];
     return $data;
 }
 
@@ -274,6 +337,98 @@ function authenticate() {
     return null;
 }
 
+// ---------- Authorization ----------
+/**
+ * Effective permissions for an API caller, resolved the same way as the web UI
+ * (uhr_user_permissions joined to uhr_permissions; admins bypass checks).
+ */
+function api_permission_map($auth) {
+    static $cache = [];
+    $uid = (int)($auth['id'] ?? 0);
+    if (isset($cache[$uid])) return $cache[$uid];
+    $map = ['_is_hradmin' => 0, '_is_hruser' => 0];
+    if ($uid > 0) {
+        $st = $GLOBALS['pdo']->prepare("SELECT p.* FROM " . table('permissions') . " p
+            JOIN " . table('user_permissions') . " up ON up.permission_id = p.id
+            WHERE up.user_id = ? AND up.omitted = 0 AND p.omitted = 0");
+        $st->execute([$uid]);
+        foreach ($st->fetchAll() as $p) {
+            $mod = (string)$p['modulename'];
+            $rec = [
+                'isadmin' => !empty($p['isadmin']),
+                'canadd'  => !empty($p['canadd']),
+                'canedit' => !empty($p['canedit']),
+                'candel'  => !empty($p['candel']),
+            ];
+            if (!isset($map[$mod])) {
+                $map[$mod] = $rec;
+            } else {
+                foreach ($rec as $k => $v) $map[$mod][$k] = $map[$mod][$k] || $v;
+            }
+            if (!empty($p['ishradmin'])) $map['_is_hradmin'] = 1;
+            if (!empty($p['ishruser']))  $map['_is_hruser'] = 1;
+        }
+    }
+    return $cache[$uid] = $map;
+}
+
+function api_user_can($auth, $module, $action = 'view') {
+    if (!empty($auth['is_superadmin']) || !empty($auth['is_admin'])) return true;
+    if ((int)($auth['id'] ?? 0) <= 0) return false;
+    $map = api_permission_map($auth);
+    if (!isset($map[$module])) return false;
+    $p = $map[$module];
+    switch ($action) {
+        case 'add':  return !empty($p['canadd']);
+        case 'edit': return !empty($p['canedit']);
+        case 'del':
+        case 'delete': return !empty($p['candel']);
+        case 'admin': return !empty($p['isadmin']);
+        default: return true;
+    }
+}
+
+function api_require_permission($auth, $module, $action = 'view') {
+    if (!api_user_can($auth, $module, $action)) {
+        json_out(false, 'Forbidden: missing ' . $action . ' permission for ' . $module, null, 403);
+    }
+}
+
+/** employeesmain row linked to the caller (same linkage as the web app). */
+function api_own_employee($auth) {
+    $username = trim((string)($auth['username'] ?? ''));
+    $email = trim((string)($auth['email'] ?? ''));
+    if ($username === '' && $email === '') return null;
+    $where = []; $params = [];
+    if ($username !== '') {
+        $where[] = 'nid = ?'; $params[] = $username;
+        $where[] = 'insuranceid = ?'; $params[] = $username;
+    }
+    if ($email !== '') { $where[] = 'LOWER(email) = ?'; $params[] = strtolower($email); }
+    return fetch_one("SELECT id, empfullname, empfullnamear, email, nid, insuranceid
+        FROM " . table('employeesmain') . "
+        WHERE omitted = 0 AND (" . implode(' OR ', $where) . ")
+        ORDER BY CASE WHEN nid = ? THEN 0 WHEN insuranceid = ? THEN 1 ELSE 2 END, id
+        LIMIT 1", array_merge($params, [$username, $username]));
+}
+
+function api_own_employee_id($auth) {
+    $e = api_own_employee($auth);
+    return $e ? (int)$e['id'] : 0;
+}
+
+/**
+ * Resolve an empid the caller may read: staff with the module view permission
+ * can use any id; everybody else is limited to their own employee record.
+ */
+function api_scope_empid($auth, $empid, $module) {
+    $empid = (int)$empid;
+    if (api_user_can($auth, $module, 'view')) return $empid;
+    $own = api_own_employee_id($auth);
+    if ($own > 0 && ($empid === 0 || $empid === $own)) return $own;
+    json_out(false, 'Forbidden: you can only access your own records', null, 403);
+}
+
 // ---------- Router ----------
 $action = $_GET['action'] ?? param('action', 'index');
 
@@ -283,7 +438,11 @@ if ($action === 'login' || $action === 'bind' || $action === 'auth' || $action =
         json_out(false, 'POST required', null, 405);
     }
     $in = get_input();
-    $u = verify_user($in['username'] ?? $in['login'] ?? '', $in['password'] ?? '');
+    $loginName = (string)($in['username'] ?? $in['login'] ?? '');
+    if (api_login_failures($loginName) >= 10) {
+        json_out(false, 'Too many failed attempts. Try again in a few minutes.', null, 429);
+    }
+    $u = verify_user($loginName, $in['password'] ?? '');
     if (!$u) json_out(false, 'Invalid credentials', null, 401);
     // Start with the account rguid the first time, then reuse the stored token.
     $apiToken = ensure_api_token($u);
@@ -312,7 +471,7 @@ if ($action === 'login' || $action === 'bind' || $action === 'auth' || $action =
 
 if ($action === 'index' || $action === '') {
     json_out(true, 'UnitHR API', [
-        'version' => '2.7.0',
+        'version' => '2.11.0',
         'authentication' => [
             'X-API-Token: <api_token> (recommended, persistent)',
             'Authorization: Bearer <api_token | signed token from action=login>',
@@ -358,16 +517,20 @@ if (!$auth) {
 }
 
 try {
+// Payroll data is restricted to callers with payroll view access.
+if (strpos((string)$action, 'payroll_') === 0) {
+    api_require_permission($auth, 'payroll', 'view');
+}
 switch ($action) {
     case 'me':
-        $me = fetch_one("SELECT id, rguid, username, email, departmentid, departmentname, departmentnamear, lastlogin, otp_enabled, is_admin, is_superadmin, dtadded FROM " . table('users') . " WHERE id = ? AND omitted = 0 LIMIT 1", [(int)($auth['id'] ?? 0)]);
+        $me = fetch_one("SELECT id, username, email, departmentid, departmentname, departmentnamear, lastlogin, otp_enabled, is_admin, is_superadmin, dtadded FROM " . table('users') . " WHERE id = ? AND omitted = 0 LIMIT 1", [(int)($auth['id'] ?? 0)]);
         if (!$me) $me = ['id' => (int)($auth['id'] ?? 0), 'username' => $auth['username'] ?? ''];
         json_out(true, 'OK', $me);
 
     case 'profile':
         $uid = (int)($auth['id'] ?? 0);
         if ($uid <= 0) json_out(false, 'user context required', null, 400);
-        $me = fetch_one("SELECT id, rguid, username, email, departmentid, departmentname, departmentnamear, lastlogin, otp_enabled, is_admin, is_superadmin, dtadded FROM " . table('users') . " WHERE id = ? AND omitted = 0 LIMIT 1", [$uid]);
+        $me = fetch_one("SELECT id, username, email, departmentid, departmentname, departmentnamear, lastlogin, otp_enabled, is_admin, is_superadmin, dtadded FROM " . table('users') . " WHERE id = ? AND omitted = 0 LIMIT 1", [$uid]);
         if (!$me) json_out(false, 'Not found', null, 404);
         $employee = fetch_one("SELECT id, empfullname, empfullnamear, email, nid, insuranceid
             FROM " . table('employeesmain') . "
@@ -418,6 +581,12 @@ switch ($action) {
         ]);
 
     case 'employees':
+        if (!api_user_can($auth, 'employeesmain', 'view')) {
+            // Regular accounts only see their own employee record.
+            $own = api_own_employee($auth);
+            if (!$own) json_out(false, 'Forbidden', null, 403);
+            json_out(true, 'OK', [$own], 200, ['page' => 1, 'limit' => 1, 'total' => 1]);
+        }
         $search = trim(param('search', ''));
         $dept = param('dept', param('depid', ''));
         $status = param('status', param('empstatusid', ''));
@@ -445,6 +614,9 @@ switch ($action) {
     case 'employee':
         $id = (int)param('id', 0);
         if ($id <= 0) json_out(false, 'id required', null, 400);
+        if (!api_user_can($auth, 'employeesmain', 'view') && $id !== api_own_employee_id($auth)) {
+            json_out(false, 'Forbidden', null, 403);
+        }
         $row = fetch_one("SELECT * FROM " . table('employeesmain') . " WHERE id = ? AND omitted = 0 LIMIT 1", [$id]);
         if (!$row) json_out(false, 'Not found', null, 404);
         json_out(true, 'OK', $row);
@@ -479,14 +651,14 @@ switch ($action) {
         json_out(true, 'OK', $rows);
 
     case 'leaves':
-        $empid = (int)param('empid', 0);
+        $empid = api_scope_empid($auth, (int)param('empid', 0), 'empleaves');
         if ($empid <= 0) json_out(false, 'empid required', null, 400);
         $balances = fetch_all("SELECT * FROM " . table('leavesbalances') . " WHERE empid = ? AND omitted = 0", [$empid]);
         $requests = fetch_all("SELECT * FROM " . table('empleaves') . " WHERE empid = ? AND omitted = 0 ORDER BY id DESC", [$empid]);
         json_out(true, 'OK', ['balances' => $balances, 'requests' => $requests]);
 
     case 'attendance':
-        $empid = (int)param('empid', 0);
+        $empid = api_scope_empid($auth, (int)param('empid', 0), 'attendance');
         $from = param('from', param('date_from', date('Y-m-01')));
         $to = param('to', param('date_to', date('Y-m-d')));
         $where = 'omitted = 0 AND attendance_date BETWEEN ? AND ?';
@@ -497,7 +669,7 @@ switch ($action) {
 
     case 'archives':
         $search = trim(param('search', ''));
-        $empid = (int)param('empid', 0);
+        $empid = api_scope_empid($auth, (int)param('empid', 0), 'emparchives');
         $where = 'omitted = 0';
         $params = [];
         if ($empid > 0) { $where .= ' AND empid = ?'; $params[] = $empid; }
@@ -509,7 +681,7 @@ switch ($action) {
         json_out(true, 'OK', $rows, 200, ['count' => count($rows)]);
 
     case 'promotions':
-        $empid = (int)param('empid', 0);
+        $empid = api_scope_empid($auth, (int)param('empid', 0), 'emppromotions');
         $where = 'omitted = 0';
         $params = [];
         if ($empid > 0) { $where .= ' AND empid = ?'; $params[] = $empid; }
@@ -595,6 +767,7 @@ switch ($action) {
         $filter = trim(param('filter', param('q', '')));
         $limit = min(500, max(1, (int)param('limit', 50)));
         if (stripos($base, 'employee') !== false) {
+            api_require_permission($auth, 'employeesmain', 'view');
             $where = 'omitted = 0';
             $params = [];
             if ($filter !== '') {
@@ -604,6 +777,7 @@ switch ($action) {
             $rows = fetch_all("SELECT id, empfullname, empfullnamear, nid, insuranceid, depname, depnamear, empstatusname, empstatusnamear, currentdegreename, currentdegreenamear, email FROM " . table('employeesmain') . " WHERE $where ORDER BY empfullname LIMIT $limit", $params);
             json_out(true, 'OK', ['base' => $base, 'filter' => $filter, 'count' => count($rows), 'entries' => $rows]);
         } else {
+            api_require_permission($auth, 'users', 'view');
             $where = 'omitted = 0';
             $params = [];
             if ($filter !== '') {
@@ -625,7 +799,7 @@ switch ($action) {
         // user-specific inbox
         $uid = (int)($auth['id'] ?? 0);
         if ($uid <= 0) json_out(false, 'user context required', null, 400);
-        $rows = fetch_all("SELECT * FROM " . table('notifications') . " WHERE recipient_id = ? AND omitted = 0 ORDER BY id DESC", [$uid]);
+        $rows = fetch_all("SELECT * FROM " . table('notifications') . " WHERE userid = ? AND omitted = 0 ORDER BY id DESC", [$uid]);
         json_out(true, 'OK', $rows);
 
     default:

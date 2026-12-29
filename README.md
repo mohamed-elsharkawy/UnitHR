@@ -5,7 +5,9 @@
 ![Bootstrap](https://img.shields.io/badge/Bootstrap-5-purple)
 ![License](https://img.shields.io/badge/License-MIT-green)
 
-**Version:** 2.7.0
+**Version:** 2.11.0
+
+See [CHANGELOG.md](CHANGELOG.md) for release notes.
 
 ## Payroll Module (الإستحقاقات)
 
@@ -85,16 +87,24 @@ git clone https://github.com/your-username/UnitHR.git
 ```
 
 ### 2. Configure Database
-Edit `includes/config.php` or set environment variables:
+Secrets are never stored in source code. Copy the template and fill in your values:
+```bash
+cp includes/config.example.php includes/config.local.php
+```
 ```php
-$_SESSION[UHR_SESSION_KEY]['dbhost'] = '127.0.0.1';
-$_SESSION[UHR_SESSION_KEY]['dbport'] = 3306;
-$_SESSION[UHR_SESSION_KEY]['dbuser'] = 'root';
-$_SESSION[UHR_SESSION_KEY]['dbpass'] = 'your_password';
-$_SESSION[UHR_SESSION_KEY]['dbname'] = 'unithr';
+// includes/config.local.php
+return [
+    'dbhost' => '127.0.0.1',
+    'dbport' => 3306,
+    'dbuser' => 'root',
+    'dbpass' => 'your_password',
+    'dbname' => 'unithr',
+];
 ```
 
 Or use environment variables: `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASS`
+Environment variables take precedence over `config.local.php`.
+`config.local.php` is gitignored and must never be distributed.
 
 > **Multiple applications on one server:** the server may host several
 > OpenFrame-based applications that share PHP's single session cookie per
@@ -107,10 +117,13 @@ Or use environment variables: `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASS`
 
 ### 3. Run Installer
 Navigate to `http://localhost/UnitHR/install.php` in your browser. This will:
+- Ask for the database connection (saved to `includes/config.local.php`) if the database is not reachable
 - Create the database
 - Create all tables
 - Seed reference data
 - Create default SuperAdmin account
+
+The installer refuses to run from the web once UnitHR is installed.
 
 ### 4. Sync Modules (Optional)
 Run `cron.php` to sync all module info.php data to the `appmodules` database table:
@@ -125,7 +138,7 @@ for the scheduled job.
 ### 5. Default Login
 - **Username:** `admin`
 - **Password:** `admin123`
-- OTP setup is required on first login
+- OTP is optional: enable it from My Profile after signing in
 
 ### 6. (Optional) Remove Installer
 After successful installation, you can remove `install.php` for security.
@@ -224,15 +237,18 @@ or off. A toggle:
    update `uhr_appmodules`.
 
 Disabled modules disappear from the sidebar and their direct URLs redirect to
-the dashboard. The core modules (`home`, `appmodules`, `ess`, `notifications`,
-`attpermissions`) cannot be disabled, so the application always remains
-reachable.
+the dashboard. Modules marked `'system' => true` in their `info.php` cannot be
+disabled, so the application always remains reachable. System modules are:
+`home`, `ess`, `notifications`, `users`, `userprofile`, `permissions`,
+`accesslog`, `appmodules` and `reports`; every other module is regular and can
+be switched off. The Application Modules screen shows the type (System /
+Regular) for each module, and the flag is mirrored to `uhr_appmodules.system`.
 
 ## Default Credentials
 
 | Role | Username | Password |
 |------|----------|----------|
-| SuperAdmin | `admin` | `admin123` (OTP setup required on first login) |
+| SuperAdmin | `admin` | `admin123` (OTP optional, enable from My Profile) |
 | Employee | `<National ID>` | `user1234` (auto-created when employee is added) |
 
 ## User Roles
@@ -284,14 +300,16 @@ an LDAP directory service: bind (authenticate) then search/query.
 
 ## Security Features
 
-- Session-based authentication
-- TOTP two-factor authentication for admins/HR staff
-- Bcrypt password hashing
-- Permission-based access control
+- Session-based authentication with HttpOnly / SameSite cookies
+- TOTP two-factor authentication, optional per user (enable/disable from My Profile)
+- Bcrypt password hashing (legacy reversible fallback removed)
+- Permission-based access control (web UI and REST API)
+- CSRF protection on every POST form (automatic token injection)
+- Brute-force throttling on login (web and API)
+- Per-user persistent API tokens (`uhr_users.api_token`), rotation revokes old tokens
+- Secrets kept in `includes/config.local.php`, never in source code
 - Soft-delete with audit trail
 - DevTools protection (disable right-click inspect)
-- CSRF protection via session tokens
-- Per-user persistent API tokens (`uhr_users.api_token`), initially the account rguid
 - Duplicate record prevention (NID, Insurance ID, Biometric ID)
 
 ## My Profile (Self-Service Account)
@@ -305,6 +323,8 @@ link at the end of the side menu. It provides:
   the employee master record's email is updated as well.
 - Change the account password (current password required, minimum 8 characters).
 - View, reveal, copy, and rotate the persistent API token used by the REST API.
+- Enable or disable OTP two-factor authentication for login (QR setup, code
+  verification, and password-confirmed disable). OTP is optional per user.
 
 Admins can perform the same email change from **Users**; the linked employee
 record is kept in step there too.

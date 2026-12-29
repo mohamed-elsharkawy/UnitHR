@@ -11,7 +11,7 @@ $moduleInfo = [
     'name_ar'     => 'ملفي الشخصي',
     'description' => 'Manage your account: email, password and API token.',
     'description_ar' => 'إدارة حسابك: البريد الإلكتروني وكلمة المرور ورمز واجهة البرمجة (API).',
-    'version'     => '2.7.0',
+    'version'     => '2.8.0',
     'author'      => 'UnitHR Team',
     'icon'        => 'bi bi-person-circle',
     'group'       => 'Account',
@@ -19,4 +19,5 @@ $moduleInfo = [
     'group_order' => 99,
     'order'       => 1,
     'enabled'     => true,
+    'system'      => true,
 ];

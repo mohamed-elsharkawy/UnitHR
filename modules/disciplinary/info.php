@@ -16,4 +16,5 @@ $moduleInfo = [
     'group_order' => 11,
     'order'       => 10,
     'enabled'     => true,
+    'system'      => false,
 ];

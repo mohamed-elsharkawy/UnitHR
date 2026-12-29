@@ -15,13 +15,37 @@ function verify_password($plain, $stored) {
     if (!is_string($stored) || $stored === '') {
         return false;
     }
-    // bcrypt, argon2, and other password_hash() formats
-    if (str_starts_with($stored, '$2y$') || str_starts_with($stored, '$2a$')
-        || str_starts_with($stored, '$2b$') || str_starts_with($stored, '$argon2')) {
-        return password_verify($plain, $stored);
-    }
-    // Legacy fallback: reversible RC4 (for existing installs migrated before this fix)
-    return decrypt($stored) === $plain;
+    // Only modern one-way hashes are accepted. The old reversible RC4
+    // fallback was removed: it allowed password recovery from the database.
+    return password_verify((string)$plain, $stored);
+}
+
+/**
+ * Failed logins for this username/IP in the last 15 minutes (brute-force
+ * protection). Failures are recorded in the access log.
+ */
+function login_failures($username) {
+    $row = fetchRow("SELECT COUNT(*) AS c FROM " . table('accesslog') . "
+        WHERE success = 0 AND login_time >= (NOW() - INTERVAL 15 MINUTE)
+          AND (username = ? OR ip = ?)",
+        [(string)$username, $_SERVER['REMOTE_ADDR'] ?? '0.0.0.0']);
+    return (int)($row['c'] ?? 0);
+}
+
+function log_login_failure($username, $reason = 'Failed login') {
+    $now = date('Y-m-d H:i:s');
+    q("INSERT INTO " . table('accesslog') . "
+        (rguid, username, ip, useragent, login_time, success, reason, dtadded, omitted)
+        VALUES (?,?,?,?,?,0,?,?,0)",
+        [
+            bin2hex(random_bytes(16)),
+            mb_substr((string)$username, 0, 200),
+            $_SERVER['REMOTE_ADDR'] ?? '0.0.0.0',
+            mb_substr($_SERVER['HTTP_USER_AGENT'] ?? '', 0, 500),
+            $now,
+            $reason,
+            $now,
+        ]);
 }
 
 /**
@@ -36,15 +60,20 @@ function attempt_login($login, $password, $otp = '') {
     if ($login === '' || $password === '') {
         return ['ok' => false, 'error' => 'Please enter username/email and password.'];
     }
+    if (login_failures($login) >= 10) {
+        return ['ok' => false, 'error' => 'Too many failed attempts. Please try again later.'];
+    }
 
     $stmt = $pdo->prepare("SELECT * FROM " . table('users') . " WHERE (username = ? OR email = ?) AND omitted = 0 LIMIT 1");
     $stmt->execute([$login, $login]);
     $user = $stmt->fetch();
     if (!$user) {
+        log_login_failure($login, 'Failed login: unknown user');
         return ['ok' => false, 'error' => 'Invalid username/email or password.'];
     }
 
     if (!verify_password($password, $user['password'])) {
+        log_login_failure($login, 'Failed login');
         return ['ok' => false, 'error' => 'Invalid username/email or password.'];
     }
 
@@ -115,27 +144,21 @@ function attempt_login($login, $password, $otp = '') {
         $perms['_is_hruser'] = $hrUser;
     }
 
-    // OTP requirement for admins and HR staff
-    $needsOtp = $isAdmin || $isSuper || !empty($perms['_is_hradmin']) || !empty($perms['_is_hruser']);
+    // OTP is optional per user: it is required at login only when the account
+    // has OTP enabled AND a secret configured. Each user decides from My Profile.
+    $needsOtp = !empty($user['otp_enabled']) && trim((string)($user['otp_secret'] ?? '')) !== '';
 
     if ($needsOtp) {
-        if (!empty($user['otp_secret']) && !empty($user['otp_enabled'])) {
-            // Password correct but OTP needed - store pending state, do NOT complete login yet
-            $_SESSION[UHR_SESSION_KEY]['otp_pending'] = 1;
-            $_SESSION[UHR_SESSION_KEY]['otp_pending_user'] = $user;
-            $_SESSION[UHR_SESSION_KEY]['otp_pending_perms'] = $perms;
-            $_SESSION[UHR_SESSION_KEY]['otp_pending_needsOtp'] = $needsOtp;
-            return ['ok' => false, 'otp_pending' => true, 'error' => ''];
-        } else {
-            // First-time login with no OTP secret configured: allow login but force setup
-            $_SESSION[UHR_SESSION_KEY]['otp_force_setup_user'] = (int)$user['id'];
-            $_SESSION[UHR_SESSION_KEY]['otp_setup_perms'] = $perms;
-            return ['ok' => true, 'otp_setup_required' => true, 'user' => $user];
-        }
+        // Password correct but OTP needed - store pending state, do NOT complete login yet
+        $_SESSION[UHR_SESSION_KEY]['otp_pending'] = 1;
+        $_SESSION[UHR_SESSION_KEY]['otp_pending_user'] = $user;
+        $_SESSION[UHR_SESSION_KEY]['otp_pending_perms'] = $perms;
+        $_SESSION[UHR_SESSION_KEY]['otp_pending_needsOtp'] = true;
+        return ['ok' => false, 'otp_pending' => true, 'error' => ''];
     }
 
-    // No OTP needed - complete login
-    return complete_login($user, $perms, $needsOtp);
+    // OTP not enabled for this account - complete login directly
+    return complete_login($user, $perms, false);
 }
 
 /**
@@ -187,7 +210,9 @@ function complete_login($user, $perms, $needsOtp) {
         'otp_enabled' => !empty($user['otp_enabled']) ? 1 : 0,
     ];
     $_SESSION[UHR_SESSION_KEY]['user_permissions'] = $perms;
-    $_SESSION[UHR_SESSION_KEY]['otp_verified'] = $needsOtp ? 1 : 0;
+    // OTP, when enabled on the account, was already verified before this
+    // point (verify_otp_login), so the session is fully authenticated here.
+    $_SESSION[UHR_SESSION_KEY]['otp_verified'] = 1;
 
     // Clear pending state
     unset($_SESSION[UHR_SESSION_KEY]['otp_pending'], $_SESSION[UHR_SESSION_KEY]['otp_pending_user'], $_SESSION[UHR_SESSION_KEY]['otp_pending_perms'], $_SESSION[UHR_SESSION_KEY]['otp_pending_needsOtp']);
@@ -208,7 +233,17 @@ function verify_otp_login($code) {
     $perms = $_SESSION[UHR_SESSION_KEY]['otp_pending_perms'] ?? [];
     $needsOtp = !empty($_SESSION[UHR_SESSION_KEY]['otp_pending_needsOtp']);
 
-    if (empty($user['otp_secret']) || !otp_verify($user['otp_secret'], $code)) {
+    // Single-use codes: accept the code only for a time step newer than the
+    // last one already used by this account (prevents replay within the window).
+    $step = otp_verify_step($user['otp_secret'] ?? '', $code);
+    $fresh = $step !== null
+        ? fetchRow("SELECT otp_last_step FROM " . table('users') . " WHERE id = ? LIMIT 1", [(int)$user['id']])
+        : null;
+    if ($step !== null && $fresh && $step <= (int)($fresh['otp_last_step'] ?? 0)) {
+        $step = null; // replayed code
+    }
+
+    if (empty($user['otp_secret']) || $step === null) {
         // OTP failed - log the attempt
         $pdo = db();
         $now = date('Y-m-d H:i:s');
@@ -237,7 +272,8 @@ function verify_otp_login($code) {
         return ['ok' => false, 'error' => 'Invalid OTP code. Please try again.'];
     }
 
-    // OTP correct - complete login
+    // OTP correct - remember the used time step, then complete login
+    q("UPDATE " . table('users') . " SET otp_last_step = ? WHERE id = ?", [$step, (int)$user['id']]);
     return complete_login($user, $perms, $needsOtp);
 }
 

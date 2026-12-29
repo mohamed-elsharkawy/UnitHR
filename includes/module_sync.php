@@ -64,16 +64,18 @@ function sync_modules_to_db(?PDO $pdo = null): array
         $menuOrder = (int)($m['order'] ?? 999);
         // Modules are enabled by default; only an explicit false disables one.
         $enabled = (!array_key_exists('enabled', $m) || !empty($m['enabled'])) ? 1 : 0;
+        // System modules cannot be disabled (see modules/<folder>/info.php).
+        $system = !empty($m['system']) ? 1 : 0;
 
         if (isset($existing[$folder])) {
             $rowId = (int)$existing[$folder]['id'];
             $pdo->prepare("UPDATE {$P}appmodules SET
-                modulename = ?, modulenamear = ?, modulefolder = ?, menu_order = ?, enabled = ?,
+                modulename = ?, modulenamear = ?, modulefolder = ?, menu_order = ?, enabled = ?, `system` = ?,
                 description = ?, description_ar = ?, group_name = ?, group_name_ar = ?, group_order = ?,
                 lastedit = NOW(), editedbyid = ?, editedby = ?, editedbyname = ?, editedbynamear = ?,
                 omitted = 0
                 WHERE id = ?")->execute([
-                $name, $nameAr, $folder, $menuOrder, $enabled,
+                $name, $nameAr, $folder, $menuOrder, $enabled, $system,
                 $description, $descriptionAr, $groupName, $groupNameAr, $groupOrder,
                 $actorId, $actor, $actor, $actorAr,
                 $rowId
@@ -82,12 +84,12 @@ function sync_modules_to_db(?PDO $pdo = null): array
         } else {
             $rguid = bin2hex(random_bytes(16));
             $pdo->prepare("INSERT INTO {$P}appmodules (
-                rguid, modulename, modulenamear, modulefolder, menu_order, enabled,
+                rguid, modulename, modulenamear, modulefolder, menu_order, enabled, `system`,
                 description, description_ar, group_name, group_name_ar, group_order,
                 dtadded, addedbyid, addedby, addedbyname, addedbynamear,
                 lastedit, editedbyid, editedby, editedbyname, editedbynamear, omitted
-            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,NOW(),?,?,?,?,NOW(),?,?,?,?,0)")->execute([
-                $rguid, $name, $nameAr, $folder, $menuOrder, $enabled,
+            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,NOW(),?,?,?,?,NOW(),?,?,?,?,0)")->execute([
+                $rguid, $name, $nameAr, $folder, $menuOrder, $enabled, $system,
                 $description, $descriptionAr, $groupName, $groupNameAr, $groupOrder,
                 $actorId, $actor, $actor, $actorAr,
                 $actorId, $actor, $actor, $actorAr

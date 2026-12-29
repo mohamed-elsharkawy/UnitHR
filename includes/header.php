@@ -48,7 +48,7 @@ if (!function_exists('mod_display_name')) {
     <link href="assets/css/select2-bootstrap-5-theme.min.css" rel="stylesheet">
     <style>
         body { font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; }
-        .sidebar { min-height: 100vh; width: 260px; transition: all 0.3s; overflow-y: auto; }
+        .sidebar { width: 260px; transition: all 0.3s; overflow-y: auto; }
         .sidebar .nav-link { color: #adb5bd; padding: 0.35rem 1rem; font-size: 0.9rem; }
         .sidebar .nav-link:hover { color: #fff; background: rgba(255,255,255,0.05); }
         .sidebar .nav-link.active { color: #fff; background: rgba(255,255,255,0.12); font-weight: 600; border-left: 3px solid #0d6efd; }
@@ -72,8 +72,8 @@ if (!function_exists('mod_display_name')) {
         /* RTL navbar: keep the language switch and user menu at the left edge */
         [dir="rtl"] .navbar-nav.ms-auto { margin-left: 0 !important; margin-right: auto !important; }
         [dir="rtl"] .navbar .dropdown-menu-end { left: 0; right: auto; }
-        /* Sidebar full height */
-        #sidebar { height: 100vh !important; min-height: 100vh !important; }
+        /* Sidebar fills the whole content row (full height, no gap above the footer) */
+        #sidebar { height: 100% !important; min-height: 100% !important; padding-bottom: 3rem; }
         /* Page container flex layout for sticky footer */
         .page-container { display: flex; flex-direction: column; min-height: 100vh; }
         .content-wrapper { flex: 1; }
@@ -173,7 +173,7 @@ if (!function_exists('mod_display_name')) {
     </div>
     <?php endif; ?>
 <?php else: ?>
-<div class="page-container d-flex flex-column" style="min-height: 100vh;">
+<div class="page-container d-flex flex-column" style="height: 100vh;">
     <!-- Row 1: Header/Navbar -->
     <nav class="navbar navbar-expand navbar-dark bg-dark border-bottom border-secondary">
         <div class="container-fluid">

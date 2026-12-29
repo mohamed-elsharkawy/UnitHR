@@ -5,7 +5,28 @@
  * Stores application information in session variables.
  */
 
+// Errors are logged, never printed to the browser (keeps SQL paths and
+// stack traces out of responses).
+if (PHP_SAPI !== 'cli') {
+    @ini_set('display_errors', '0');
+    @ini_set('log_errors', '1');
+}
+
+// Harden the session cookie before the session starts: HttpOnly and SameSite
+// stop script/CSRF access, Secure is enabled automatically on HTTPS.
 if (session_status() === PHP_SESSION_NONE) {
+    $uhrHttps = (!empty($_SERVER['HTTPS']) && strtolower((string)$_SERVER['HTTPS']) !== 'off')
+        || (int)($_SERVER['SERVER_PORT'] ?? 0) === 443;
+    session_set_cookie_params([
+        'lifetime' => 0,
+        'path'     => '/',
+        'domain'   => '',
+        'secure'   => $uhrHttps,
+        'httponly' => true,
+        'samesite' => 'Lax',
+    ]);
+    @ini_set('session.use_strict_mode', '1');
+    @ini_set('session.use_only_cookies', '1');
     session_start();
 }
 
@@ -33,14 +54,27 @@ if (!defined('UHR_SESSION_KEY')) {
 $_SESSION[UHR_SESSION_KEY] = $_SESSION[UHR_SESSION_KEY] ?? [];
 
 // -------------------------------------------------------------------------
+// Local secrets: includes/config.local.php (gitignored, never published)
+// may override any of the settings below. Environment variables win over it.
+// -------------------------------------------------------------------------
+$uhrLocalConfig = [];
+$uhrLocalConfigFile = __DIR__ . '/config.local.php';
+if (is_file($uhrLocalConfigFile)) {
+    $uhrLoaded = include $uhrLocalConfigFile;
+    if (is_array($uhrLoaded)) {
+        $uhrLocalConfig = $uhrLoaded;
+    }
+}
+
+// -------------------------------------------------------------------------
 // Database table prefix (defined as a session variable per requirements)
 // All tables use the 4-char prefix "uhr_" followed by underscore.
 // -------------------------------------------------------------------------
 if (empty($_SESSION[UHR_SESSION_KEY]['dbprefix'])) {
-    $_SESSION[UHR_SESSION_KEY]['dbprefix'] = 'uhr_';
+    $_SESSION[UHR_SESSION_KEY]['dbprefix'] = (string)($uhrLocalConfig['dbprefix'] ?? 'uhr_');
 }
 if (empty($_SESSION[UHR_SESSION_KEY]['dbname'])) {
-    $_SESSION[UHR_SESSION_KEY]['dbname'] = 'unithr';
+    $_SESSION[UHR_SESSION_KEY]['dbname'] = (string)($uhrLocalConfig['dbname'] ?? 'unithr');
 }
 
 // -------------------------------------------------------------------------
@@ -49,7 +83,7 @@ if (empty($_SESSION[UHR_SESSION_KEY]['dbname'])) {
 $_SESSION[UHR_SESSION_KEY]['appname']        = 'UnitHR';
 $_SESSION[UHR_SESSION_KEY]['apppath']        = rtrim(dirname($_SERVER['SCRIPT_NAME']), '/\\') . '/';
 $_SESSION[UHR_SESSION_KEY]['applogo']        = 'assets/img/UnitHR.png';
-$_SESSION[UHR_SESSION_KEY]['appversion']     = '2.7.0';
+$_SESSION[UHR_SESSION_KEY]['appversion']     = '2.11.0';
 $_SESSION[UHR_SESSION_KEY]['appauthor']      = 'Mohamed El-Sharkawy';
 $_SESSION[UHR_SESSION_KEY]['appemail']       = 'pro.msharkawy@gmail.com';
 
@@ -59,17 +93,24 @@ if (empty($_SESSION[UHR_SESSION_KEY]['lang'])) {
 }
 
 // Encryption key for reversible password encryption (function can decrypt if needed).
+// Kept in config.local.php so it is never shipped with the source code.
 if (empty($_SESSION[UHR_SESSION_KEY]['encrypt_key'])) {
-    $_SESSION[UHR_SESSION_KEY]['encrypt_key'] = 'UnitHR-Secret-Key-2026-Change-In-Production';
+    $_SESSION[UHR_SESSION_KEY]['encrypt_key'] = (string)(
+        $_ENV['ENCRYPT_KEY'] ?? $_SERVER['ENCRYPT_KEY'] ?? ($uhrLocalConfig['encrypt_key'] ?? '')
+    );
 }
 
+// HMAC secret for short-lived API bearer tokens (api/index.php reads the same value).
+$_SESSION[UHR_SESSION_KEY]['apisecret'] = (string)(
+    $_ENV['API_SECRET'] ?? $_SERVER['API_SECRET'] ?? ($uhrLocalConfig['apisecret'] ?? '')
+);
+
 // Database configuration (MySQL/MariaDB, per requirements)
-// Override via environment variables for production; defaults suit local WAMP/dev.
-// WAMP: MySQL on 3306 with root/AdminNewp@ss01
-$_SESSION[UHR_SESSION_KEY]['dbhost']     = $_ENV['DB_HOST'] ?? $_SERVER['DB_HOST'] ?? '127.0.0.1';
-$_SESSION[UHR_SESSION_KEY]['dbport']     = (int)($_ENV['DB_PORT'] ?? $_SERVER['DB_PORT'] ?? 3306);
-$_SESSION[UHR_SESSION_KEY]['dbuser']     = $_ENV['DB_USER'] ?? $_SERVER['DB_USER'] ?? 'root';
-$_SESSION[UHR_SESSION_KEY]['dbpass']     = $_ENV['DB_PASS'] ?? $_SERVER['DB_PASS'] ?? 'AdminNewp@ss01';
+// Secrets live in config.local.php or environment variables, never in code.
+$_SESSION[UHR_SESSION_KEY]['dbhost']     = $_ENV['DB_HOST'] ?? $_SERVER['DB_HOST'] ?? (string)($uhrLocalConfig['dbhost'] ?? '127.0.0.1');
+$_SESSION[UHR_SESSION_KEY]['dbport']     = (int)($_ENV['DB_PORT'] ?? $_SERVER['DB_PORT'] ?? ($uhrLocalConfig['dbport'] ?? 3306));
+$_SESSION[UHR_SESSION_KEY]['dbuser']     = $_ENV['DB_USER'] ?? $_SERVER['DB_USER'] ?? (string)($uhrLocalConfig['dbuser'] ?? 'root');
+$_SESSION[UHR_SESSION_KEY]['dbpass']     = $_ENV['DB_PASS'] ?? $_SERVER['DB_PASS'] ?? (string)($uhrLocalConfig['dbpass'] ?? '');
 
 /**
  * Helper to quickly access app settings stored in the nested session array.

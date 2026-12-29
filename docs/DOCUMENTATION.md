@@ -26,7 +26,7 @@
 
 ### Module Discovery
 Modules are auto-discovered from the `modules/` folder. Each module has:
-- `info.php` — Module metadata (name, description, version, enabled, group, order)
+- `info.php` — Module metadata (name, description, version, enabled, system, group, order)
 - `index.php` — Module logic and rendering
 
 ### Module Groups (Sidebar)
@@ -39,8 +39,18 @@ $moduleInfo = [
     'group'       => 'Employees',  // group identifier
     'order'       => 70,           // position inside the group
     'enabled'     => true,
+    'system'      => false,        // true = can never be disabled
 ];
 ```
+
+### System Modules
+`'system' => true` marks a module that must stay available (it cannot be
+disabled). The flag is mirrored into `uhr_appmodules.system` by
+`sync_modules_to_db()` and is enforced in three places: the Application Modules
+screen (no disable action), `get_routes()` (system modules are never filtered
+out even if `enabled` is false), and the front controller's disabled-module URL
+gate. Current system modules: `home`, `ess`, `notifications`, `users`,
+`userprofile`, `permissions`, `accesslog`, `appmodules`, `reports`.
 
 `get_routes()` passes `group` and `order` through to `includes/header.php`, which calls `build_module_groups()` in `includes/modules.php`:
 
@@ -87,10 +97,13 @@ Every table includes:
 ### Login Process
 1. User submits username/password
 2. `attempt_login()` verifies credentials against `uhr_users`
-3. If user needs OTP (admin/HR):
-   - No OTP secret → redirect to OTP setup
-   - OTP secret exists → redirect to OTP verification page
-4. If no OTP needed → complete login, redirect to ESS (employees) or Dashboard (admins)
+3. If OTP is enabled on the account (`otp_enabled = 1` and a secret is set):
+   - redirect to the OTP verification page
+4. Otherwise → complete login, redirect to ESS (employees) or Dashboard (admins)
+
+OTP is a per-user choice: users enable or disable it from **My Profile**
+(`?module=userprofile`). There is no forced OTP setup at login; admin/HR
+accounts are only warned that enabling it is strongly recommended.
 
 ### OTP Verification
 - TOTP (RFC 6238) with SHA-1 HMAC
@@ -99,8 +112,8 @@ Every table includes:
 - Pure PHP implementation (no openssl required)
 
 ### Password Hashing
-- New passwords: bcrypt via `password_hash()` / `password_verify()`
-- Legacy: RC4 reversible encryption (fallback for migration)
+- Passwords: bcrypt via `password_hash()` / `password_verify()` (only modern
+  one-way hashes are accepted; the legacy reversible fallback was removed)
 
 ---
 
@@ -335,15 +348,28 @@ All existing degrees are assigned to group 1 (`Administrative Staff`).
 
 ### Authentication
 - Session-based with `require_login()` gate
-- Password hashing: bcrypt (`password_hash`/`password_verify`)
-- TOTP OTP for admins/HR staff (offline authenticator)
-- OTP setup forced on first login for admins
+- Session cookies: HttpOnly, SameSite=Lax, Secure on HTTPS; strict mode on
+- Password hashing: bcrypt (`password_hash`/`password_verify`) only
+- TOTP OTP, optional per user (offline authenticator), managed from My Profile
+- OTP is enforced at login only when enabled on the account; accepted codes are
+  single-use per account (`uhr_users.otp_last_step`)
+- Login throttling: 10 failures per username/IP in 15 minutes (web and API)
 
 ### Authorization
 - `user_can($module, $action)` checks permissions
 - Superadmins bypass all checks
 - Per-module permissions: view, add, edit, delete, admin
+- The front controller enforces the matching permission for add/edit/delete
+  actions, not just module view
+- The REST API resolves the same permission records; regular accounts can only
+  read their own employee-scoped records
 - HR admin/user flags for OTP enforcement
+
+### CSRF
+- Every rendered POST form receives a session CSRF token automatically
+  (output buffer) and POSTs without it are rejected (HTTP 403)
+- Legacy state-changing GET links (`?a=del`, `?a=toggle`, ...) require a
+  same-origin request (`Sec-Fetch-Site` / `Referer`)
 
 ### Access Control
 - Employees redirected to ESS on login
@@ -361,12 +387,21 @@ All existing degrees are assigned to group 1 (`Administrative Staff`).
 - Soft-delete (omitted flag) preserves all records
 
 ### API Tokens & Self-Service Profile
-- Each account has a persistent `api_token` in `uhr_users` (initially its `rguid`).
+- Each account has a persistent `api_token` in `uhr_users`.
 - Tokens authenticate REST requests via `X-API-Token` or `Authorization: Bearer`.
 - Rotating the token (My Profile / `action=regenerate_token`) revokes prior tokens.
 - The My Profile module (`modules/userprofile`) lets users change email (synced to
-  `employeesmain` when linked), password, and rotate their API token.
-- My Profile is reachable from the navbar dropdown and the end of the side menu.
+  `employeesmain` when linked), password, OTP state and rotate their API token.
+- My Profile is reachable from the navbar dropdown.
+
+### Deployment Hardening
+- `install.php` refuses to run from the web once the application is installed
+- `.htaccess` rules deny direct access to SQL dumps, markdown docs, scripts,
+  lock files, dotfiles, `includes/`, `docs/`, `migrations/`; `uploads/` cannot
+  execute scripts
+- Secrets live in `includes/config.local.php` (gitignored) or environment
+  variables, never in source code
+- `display_errors` is off for web requests; errors go to the PHP log
 
 ---
 
@@ -378,7 +413,12 @@ All existing degrees are assigned to group 1 (`Administrative Staff`).
 | `DB_HOST` | `127.0.0.1` | Database host |
 | `DB_PORT` | `3306` | Database port |
 | `DB_USER` | `root` | Database user |
-| `DB_PASS` | `AdminNewp@ss01` | Database password |
+| `DB_PASS` | (from `config.local.php`) | Database password |
+| `API_SECRET` | (from `config.local.php`) | HMAC secret for short-lived API bearer tokens |
+
+Secrets are read from environment variables first, then from
+`includes/config.local.php` (gitignored, never distributed). See
+`includes/config.example.php` for the template.
 
 ### Session Variables
 All session values live in a nested, per-application namespace so the server

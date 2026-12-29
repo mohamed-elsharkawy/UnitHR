@@ -195,6 +195,24 @@ function otp_verify($secret, $code, $window = 1) {
     return false;
 }
 
+/**
+ * Like otp_verify() but returns the matched time step (or null). Callers store
+ * the step so an accepted code cannot be replayed for the same account.
+ */
+function otp_verify_step($secret, $code, $window = 1) {
+    if (empty($secret) || $code === '') {
+        return null;
+    }
+    $now = (int)floor(time() / 30);
+    $code = (string)$code;
+    for ($i = -$window; $i <= $window; $i++) {
+        if (otp_generate_code($secret, $now + $i) === $code) {
+            return $now + $i;
+        }
+    }
+    return null;
+}
+
 function otp_provisioning_uri($secret, $username, $issuer = 'UnitHR') {
     return sprintf(
         'otpauth://totp/%s:%s?secret=%s&issuer=%s',
@@ -315,7 +333,9 @@ function require_login() {
 
 function require_otp() {
     require_login();
-    if (!is_app_staff()) {
+    $u = current_user();
+    // OTP is per-user: enforce it only for accounts that enabled it.
+    if (!$u || empty($u['otp_enabled'])) {
         return;
     }
     if (empty($_SESSION[UHR_SESSION_KEY]['otp_verified'])) {
@@ -355,6 +375,99 @@ function csrf_verify($token = null) {
     $token = $token ?? ($_POST['csrf_token'] ?? '');
     $stored = $_SESSION[UHR_SESSION_KEY]['csrf_token'] ?? '';
     return is_string($token) && $stored !== '' && hash_equals($stored, $token);
+}
+
+/**
+ * Output-buffer callback: add the CSRF token to every rendered POST form.
+ * Non-HTML output (CSV/XLSX/PDF exports) is passed through untouched.
+ */
+function uhr_csrf_inject($html) {
+    if (!is_string($html) || $html === '' || stripos($html, '<form') === false) {
+        return $html;
+    }
+    foreach (headers_list() as $h) {
+        if (stripos($h, 'Content-Type:') === 0 && stripos($h, 'text/html') === false) {
+            return $html; // binary or non-HTML export
+        }
+    }
+    $token = htmlspecialchars(csrf_token(), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+    $field = '<input type="hidden" name="csrf_token" value="' . $token . '">';
+    return preg_replace_callback('/<form\b[^>]*>/i', function ($m) use ($field) {
+        $tag = $m[0];
+        if (!preg_match('/method\s*=\s*["\']?post/i', $tag)) {
+            return $tag;
+        }
+        return $tag . $field;
+    }, $html);
+}
+
+/**
+ * Actions that change data when requested with GET (legacy links such as
+ * ?a=del or ?a=toggle). They need a same-origin request.
+ */
+function uhr_is_mutating_get($a) {
+    $a = strtolower((string)$a);
+    if ($a === '') {
+        return false;
+    }
+    return (bool)preg_match(
+        '/^(del|delete|omit|remove|toggle|read_all|approve|reject|finalize|run|pay|generate|import|upload|reset|clear|sync|mark[a-z_]*)$/',
+        $a
+    );
+}
+
+/**
+ * True when the request was made by the user from this application (or by a
+ * non-browser client). Cross-site requests are rejected for mutating GETs.
+ */
+function uhr_same_origin_request() {
+    $site = (string)($_SERVER['HTTP_SEC_FETCH_SITE'] ?? '');
+    if ($site !== '') {
+        return in_array($site, ['same-origin', 'none'], true);
+    }
+    $ref = (string)($_SERVER['HTTP_REFERER'] ?? '');
+    if ($ref === '') {
+        return true; // direct navigation or non-browser client
+    }
+    $host = (string)($_SERVER['HTTP_HOST'] ?? '');
+    $rh = (string)parse_url($ref, PHP_URL_HOST);
+    $rp = parse_url($ref, PHP_URL_PORT);
+    $hh = explode(':', $host)[0];
+    $hp = explode(':', $host)[1] ?? null;
+    return $rh !== '' && strcasecmp($rh, $hh) === 0
+        && ((!$rp && !$hp) || (string)$rp === (string)$hp);
+}
+
+/**
+ * Sanitize rich-text HTML (WYSIWYG editors) before storing or rendering it.
+ * Keeps harmless formatting tags, strips scripts/iframes/event handlers and
+ * allows only safe link targets.
+ */
+function uhr_sanitize_rich_text($html) {
+    $html = (string)$html;
+    if ($html === '') {
+        return '';
+    }
+    // Drop dangerous elements together with their content.
+    $html = preg_replace('#<(script|style|iframe|object|embed|svg|math|template)\b[^>]*>.*?</\1>#is', '', $html);
+    $html = preg_replace('#<(script|style|iframe|object|embed|svg|math|template)\b[^>]*/?>#is', '', $html);
+    // Keep only harmless formatting tags.
+    $allowed = '<p><br><strong><b><em><i><u><s><ul><ol><li><blockquote><h1><h2><h3><h4><h5><h6><a>';
+    $clean = strip_tags($html, $allowed);
+    // Remove every attribute except a validated href on links.
+    $clean = preg_replace_callback('/<([a-z0-9]+)(\s[^>]*)?>/i', function ($m) {
+        $tag = strtolower($m[1]);
+        if ($tag === 'a' && preg_match('/href\s*=\s*["\']([^"\']*)["\']/i', $m[2] ?? '', $h)) {
+            $href = trim(html_entity_decode($h[1], ENT_QUOTES, 'UTF-8'));
+            if (preg_match('#^(https?://|mailto:|/|\?|\#)#i', $href)
+                && stripos($href, 'javascript:') === false
+                && stripos($href, 'data:') === false) {
+                return '<a href="' . htmlspecialchars($href, ENT_QUOTES, 'UTF-8') . '" rel="noopener noreferrer">';
+            }
+        }
+        return '<' . $tag . '>';
+    }, $clean);
+    return $clean;
 }
 
 // -------------------------------------------------------------------------

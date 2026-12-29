@@ -152,6 +152,50 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && $profileAction !== '') {
                 set_flash('error', $isAr ? 'تعذر حفظ الرمز الجديد.' : 'Could not save the new token.');
             }
         }
+    } elseif ($profileAction === 'enable_otp') {
+        $code = trim((string)($_POST['otp_code'] ?? ''));
+        $secret = trim((string)($user['otp_secret'] ?? ''));
+        $step = $secret !== '' ? otp_verify_step($secret, $code) : null;
+        if ($secret === '') {
+            set_flash('error', $isAr ? 'لم يتم إعداد مفتاح OTP بعد. أعد تحميل الصفحة.' : 'No OTP secret is set up yet. Reload the page.');
+        } elseif ($step === null) {
+            set_flash('error', $isAr ? 'رمز التحقق غير صحيح. حاول مرة أخرى.' : 'Invalid verification code. Please try again.');
+        } else {
+            shadow_log('users', $uid, $user, 'update');
+            $saved = q("UPDATE " . table('users') . "
+                         SET otp_enabled = 1, otp_last_step = ?, lastedit = ?, editedbyid = ?, editedby = ?, editedbyname = ?, editedbynamear = ?
+                         WHERE id = ?",
+                [$step, $now, $uid, $actorName, $actorName, $actorNameAr, $uid]);
+            if ($saved) {
+                $_SESSION[UHR_SESSION_KEY]['user']['otp_enabled'] = 1;
+                set_flash('success', $isAr
+                    ? 'تم تفعيل OTP. سيُطلب منك رمز التحقق عند تسجيل الدخول.'
+                    : 'OTP enabled. You will be asked for a verification code at login.');
+            } else {
+                set_flash('error', $isAr ? 'تعذر تفعيل OTP.' : 'Could not enable OTP.');
+            }
+        }
+    } elseif ($profileAction === 'disable_otp') {
+        $currentPassword = (string)($_POST['current_password'] ?? '');
+        if ($currentPassword === '') {
+            set_flash('error', $isAr ? 'أدخل كلمة المرور الحالية لتعطيل OTP.' : 'Enter your current password to disable OTP.');
+        } elseif (!verify_password($currentPassword, (string)$user['password'])) {
+            set_flash('error', $isAr ? 'كلمة المرور الحالية غير صحيحة.' : 'The current password is incorrect.');
+        } else {
+            shadow_log('users', $uid, $user, 'update');
+            $saved = q("UPDATE " . table('users') . "
+                         SET otp_enabled = 0, lastedit = ?, editedbyid = ?, editedby = ?, editedbyname = ?, editedbynamear = ?
+                         WHERE id = ?",
+                [$now, $uid, $actorName, $actorName, $actorNameAr, $uid]);
+            if ($saved) {
+                $_SESSION[UHR_SESSION_KEY]['user']['otp_enabled'] = 0;
+                set_flash('success', $isAr
+                    ? 'تم تعطيل OTP. لن يُطلب منك رمز التحقق عند تسجيل الدخول.'
+                    : 'OTP disabled. You will not be asked for a verification code at login.');
+            } else {
+                set_flash('error', $isAr ? 'تعذر تعطيل OTP.' : 'Could not disable OTP.');
+            }
+        }
     }
 
     header('Location: ?module=userprofile');
@@ -175,6 +219,20 @@ if ($linkedEmployee) {
     $employeeName = $isAr
         ? (string)($linkedEmployee['empfullnamear'] ?? $linkedEmployee['empfullname'] ?? '')
         : (string)($linkedEmployee['empfullname'] ?? $linkedEmployee['empfullnamear'] ?? '');
+}
+
+// OTP setup material for the profile card (only while OTP is disabled).
+$otpSetupSecret = '';
+$otpSetupQr = '';
+if (empty($user['otp_enabled'])) {
+    $otpSetupSecret = trim((string)($user['otp_secret'] ?? ''));
+    if ($otpSetupSecret === '') {
+        $otpSetupSecret = otp_generate_secret();
+        q("UPDATE " . table('users') . " SET otp_secret = ? WHERE id = ?", [$otpSetupSecret, $uid]);
+        $user['otp_secret'] = $otpSetupSecret;
+    }
+    require_once __DIR__ . '/../../includes/qrcode.php';
+    $otpSetupQr = qr_svg(otp_provisioning_uri($otpSetupSecret, (string)$user['username'], 'UnitHR'), 4);
 }
 ?>
 <div class="d-flex justify-content-between align-items-center mb-3 flex-wrap gap-2">
@@ -293,6 +351,80 @@ if ($linkedEmployee) {
                 </form>
             </div>
         </div>
+    </div>
+</div>
+
+<div class="card shadow-sm mt-3" id="profile-otp">
+    <div class="card-header bg-success text-white d-flex justify-content-between align-items-center flex-wrap gap-2">
+        <span><i class="bi bi-shield-lock me-1"></i><?= $isAr ? 'المصادقة الثنائية (OTP)' : 'Two-Factor Authentication (OTP)' ?></span>
+        <?php if (!empty($user['otp_enabled'])): ?>
+            <span class="badge bg-light text-success"><?= $isAr ? 'مفعّلة' : 'Enabled' ?></span>
+        <?php else: ?>
+            <span class="badge bg-light text-secondary"><?= $isAr ? 'غير مفعّلة' : 'Disabled' ?></span>
+        <?php endif; ?>
+    </div>
+    <div class="card-body">
+    <?php if (!empty($user['otp_enabled'])): ?>
+        <p class="mb-3">
+            <i class="bi bi-check-circle text-success me-1"></i>
+            <?= $isAr
+                ? 'OTP مفعّلة على حسابك: عند تسجيل الدخول سيُطلب منك رمز من تطبيق المصادقة (Google / Microsoft / FreeOTP / Oracle).'
+                : 'OTP is enabled on your account: at login you will be asked for a code from your authenticator app (Google / Microsoft / FreeOTP / Oracle).' ?>
+        </p>
+        <form method="post" action="?module=userprofile" class="row g-2 align-items-end" autocomplete="current-password">
+            <?= csrf_field() ?>
+            <input type="hidden" name="profile_action" value="disable_otp">
+            <div class="col-md-6">
+                <label class="form-label" for="otp_disable_password"><?= $isAr ? 'كلمة المرور الحالية (للتأكيد)' : 'Current Password (to confirm)' ?></label>
+                <input type="password" class="form-control" id="otp_disable_password" name="current_password" required>
+            </div>
+            <div class="col-md-6">
+                <button type="submit" class="btn btn-outline-danger" onclick="return confirm('<?= $isAr ? 'تعطيل OTP؟ لن يُطلب منك رمز عند الدخول.' : 'Disable OTP? You will no longer be asked for a code at login.' ?>');">
+                    <i class="bi bi-shield-slash me-1"></i><?= $isAr ? 'تعطيل OTP' : 'Disable OTP' ?>
+                </button>
+            </div>
+        </form>
+    <?php else: ?>
+        <p class="mb-3">
+            <i class="bi bi-info-circle text-primary me-1"></i>
+            <?= $isAr
+                ? 'OTP اختيارية: فعّلها لحماية حسابك برمز إضافي عند تسجيل الدخول. اتركها معطلة إذا كنت لا تريد استخدامها.'
+                : 'OTP is optional: enable it to protect your account with an extra code at login, or leave it disabled if you prefer not to use it.' ?>
+        </p>
+        <?php if (!empty($user['is_admin']) || !empty($user['is_superadmin']) || !empty($_SESSION[UHR_SESSION_KEY]['user']['is_hradmin']) || !empty($_SESSION[UHR_SESSION_KEY]['user']['is_hruser'])): ?>
+        <div class="alert alert-warning small">
+            <i class="bi bi-exclamation-triangle me-1"></i>
+            <?= $isAr ? 'يُنصح بشدة بتفعيل OTP لحسابات المشرفين والموارد البشرية.' : 'Enabling OTP is strongly recommended for admin and HR accounts.' ?>
+        </div>
+        <?php endif; ?>
+        <div class="row g-3">
+            <div class="col-md-5 text-center">
+                <div class="mb-2"><?= $otpSetupQr ?></div>
+                <div class="alert alert-info small mb-0">
+                    <strong><?= $isAr ? 'مفتاح السر (سري):' : 'Secret Key (keep private):' ?></strong>
+                    <code><?= profile_h($otpSetupSecret) ?></code>
+                </div>
+            </div>
+            <div class="col-md-7">
+                <p class="small text-muted">
+                    <?= $isAr
+                        ? 'امسح رمز QR بتطبيق المصادقة (Google / Microsoft / FreeOTP / Oracle)، ثم أدخل الرمز المكوّن من 6 أرقام لتأكيد التفعيل.'
+                        : 'Scan the QR code with your authenticator app (Google / Microsoft / FreeOTP / Oracle), then enter the 6-digit code to confirm.' ?>
+                </p>
+                <form method="post" action="?module=userprofile">
+                    <?= csrf_field() ?>
+                    <input type="hidden" name="profile_action" value="enable_otp">
+                    <div class="mb-3">
+                        <label class="form-label" for="otp_enable_code"><?= $isAr ? 'رمز التحقق (6 أرقام)' : 'Verification Code (6 digits)' ?></label>
+                        <input type="text" class="form-control" id="otp_enable_code" name="otp_code" maxlength="6" inputmode="numeric" autocomplete="one-time-code" required>
+                    </div>
+                    <button type="submit" class="btn btn-success">
+                        <i class="bi bi-shield-check me-1"></i><?= $isAr ? 'تفعيل OTP' : 'Enable OTP' ?>
+                    </button>
+                </form>
+            </div>
+        </div>
+    <?php endif; ?>
     </div>
 </div>
 

@@ -213,7 +213,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $id = (int)($_POST['id'] ?? 0);
         $caseId = (int)($_POST['case_id'] ?? 0);
         $statement = trim($_POST['appellant_statement'] ?? '');
-        $decision = $_POST['decision'] ?? '';
+        $decision = uhr_sanitize_rich_text($_POST['decision'] ?? '');
         $appealDate = trim($_POST['appeal_date'] ?? '');
         if ($caseId <= 0) { set_flash('error', $isAr ? 'الحالة مطلوبة.' : 'Case is required.'); header('Location: ?module=disciplinary&a=appeals'); exit; }
         if ($appealDate === '') $appealDate = date('Y-m-d H:i:s');
@@ -397,7 +397,7 @@ if ($a === 'cases' || $a === 'case_add' || $a === 'case_edit' || $a === 'case_vi
                 <div class="border rounded p-2 mb-2">
                     <div class="small text-muted"><?= htmlspecialchars($ap['appeal_date']) ?></div>
                     <div><strong><?= $isAr ? 'بيان الطاعن' : 'Appellant Statement' ?>:</strong> <?= nl2br(htmlspecialchars($ap['appellant_statement'] ?? '')) ?></div>
-                    <div><strong><?= $isAr ? 'القرار' : 'Decision' ?>:</strong> <?= $ap['decision'] ?></div>
+                    <div><strong><?= $isAr ? 'القرار' : 'Decision' ?>:</strong> <?= uhr_sanitize_rich_text($ap['decision'] ?? '') ?></div>
                 </div>
                 <?php endforeach; ?>
             </div>
@@ -526,9 +526,9 @@ elseif ($a === 'violations' || $a === 'violation_add' || $a === 'violation_edit'
             <?php foreach ($rows as $r): ?>
             <tr>
                 <td><?= (int)$r['id'] ?></td>
-                <td><?= htmlspecialchars($isAr ? $r['title_ar'] : $r['title_en']) ?></td>
-                <td><?= htmlspecialchars($isAr ? $r['category_ar'] : $r['category']) ?></td>
-                <td><?= htmlspecialchars($isAr ? $r['severity_level_ar'] : $r['severity_level']) ?></td>
+                <td><?= htmlspecialchars($isAr ? ($r['title_ar'] ?? '') : ($r['title_en'] ?? '')) ?></td>
+                <td><?= htmlspecialchars(($isAr ? $r['category_ar'] : $r['category']) ?? '') ?></td>
+                <td><?= htmlspecialchars(($isAr ? $r['severity_level_ar'] : $r['severity_level']) ?? '') ?></td>
                 <td>
                     <a href="?module=disciplinary&a=violation_edit&id=<?= (int)$r['id'] ?>" class="btn btn-sm btn-outline-secondary"><i class="bi bi-pencil"></i></a>
                     <form method="post" action="?module=disciplinary&a=omit" style="display:inline"><input type="hidden" name="type" value="violations"><input type="hidden" name="id" value="<?= (int)$r['id'] ?>"><button class="btn btn-sm btn-outline-danger" onclick="return confirm('<?= $isAr?'تأكيد؟':'Confirm?' ?>')"><i class="bi bi-trash"></i></button></form>
@@ -858,7 +858,7 @@ elseif ($a === 'appeals' || $a === 'appeal_add' || $a === 'appeal_edit') {
                 </div>
                 <div class="col-12">
                     <label class="form-label"><?= $isAr?'القرار (محرر نصي)':'Decision (Rich Text)' ?></label>
-                    <div id="quillEditor" style="height:200px;"><?= $row['decision'] ?? '' ?></div>
+                    <div id="quillEditor" style="height:200px;"><?= uhr_sanitize_rich_text($row['decision'] ?? '') ?></div>
                 </div>
             </div>
             <div class="mt-3">

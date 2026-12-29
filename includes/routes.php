@@ -10,8 +10,10 @@ function get_routes() {
     $routes = [];
     $modules = get_modules();
     foreach ($modules as $module) {
-        // Skip disabled modules in the menu/routing surface.
-        if (array_key_exists('enabled', $module) && empty($module['enabled'])) {
+        // Skip disabled modules in the menu/routing surface. System modules
+        // (info.php 'system' => true) can never be disabled, so they stay.
+        $isSystem = !empty($module['system']);
+        if (!$isSystem && array_key_exists('enabled', $module) && empty($module['enabled'])) {
             continue;
         }
         $routes[] = [

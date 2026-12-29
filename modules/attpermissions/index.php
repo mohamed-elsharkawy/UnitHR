@@ -37,11 +37,9 @@ if (!$tc || (int)$tc['c'] === 0) {
 
     foreach ($types as $t) {
 
-        $rguid = bin2hex(random_bytes(16));
+        q("INSERT INTO " . table('att_permission_types') . " (code,name_ar,name_en,description_ar,description_en,category,is_active,dtadded,addedbyid,addedby,addedbyname,addedbynamear,omitted) VALUES (?,?,?,?,?,?,1,NOW(),?,?,?,?,0)",
 
-        q("INSERT INTO " . table('att_permission_types') . " (rguid,code,name_ar,name_en,description_ar,description_en,category,is_active,dtadded,addedbyid,addedby,addedbyname,addedbynamear,omitted) VALUES (?,?,?,?,?,?,?,?,1,NOW(),?,?,?,?,0)",
-
-            [$rguid,$t[0],$t[1],$t[2],$t[3],$t[4],$t[5],$u ? $u['id'] : 1,$u ? $u['username'] : 'System',$an,$an]);
+            [$t[0],$t[1],$t[2],$t[3],$t[4],$t[5],$u ? $u['id'] : 1,$u ? $u['username'] : 'System',$an,$an]);
 
     }
 
@@ -909,6 +907,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && in_array($action, ['types_add','typ
 
     require_login();
 
+    if (!is_app_staff()) { set_flash('error', $isAr ? 'غير مصرح' : 'Not allowed'); header('Location: ?module=attpermissions'); exit; }
+
     $id = (int)($_POST['id'] ?? 0);
 
     $code = trim($_POST['code'] ?? '');
@@ -959,11 +959,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && in_array($action, ['types_add','typ
 
     if ($action === 'types_add') {
 
-        $rguid = bin2hex(random_bytes(16));
+        q("INSERT INTO " . table('att_permission_types') . " (code,name_ar,name_en,description_ar,description_en,category,is_active,dtadded,addedbyid,addedby,addedbyname,addedbynamear,omitted) VALUES (?,?,?,?,?,?,?,NOW(),?,?,?,?,0)",
 
-        q("INSERT INTO " . table('att_permission_types') . " (rguid,code,name_ar,name_en,description_ar,description_en,category,is_active,dtadded,addedbyid,addedby,addedbyname,addedbynamear,omitted) VALUES (?,?,?,?,?,?,?,?,NOW(),?,?,?,?,0)",
-
-            [$rguid,$code,$nameAr,$nameEn,$descAr,$descEn,$category,$isActive,$u ? $u['id'] : 1,$u ? $u['username'] : 'System',$an,$an]);
+            [$code,$nameAr,$nameEn,$descAr,$descEn,$category,$isActive,$u ? $u['id'] : 1,$u ? $u['username'] : 'System',$an,$an]);
 
     } else {
 
@@ -1139,6 +1137,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && in_array($action, ['policies_add','
 
     require_login();
 
+    if (!is_app_staff()) { set_flash('error', $isAr ? 'غير مصرح' : 'Not allowed'); header('Location: ?module=attpermissions'); exit; }
+
     $id = (int)($_POST['id'] ?? 0);
 
     $typeId = (int)($_POST['type_id'] ?? 0);
@@ -1215,11 +1215,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && in_array($action, ['policies_add','
 
     if ($action === 'policies_add') {
 
-        $rguid = bin2hex(random_bytes(16));
+        q("INSERT INTO " . table('att_permission_policies') . " (type_id,name_ar,name_en,description_ar,description_en,scope_type,scope_id,limit_unit,period_type,max_requests,max_minutes,max_days,max_single_request,minimum_notice,allow_retroactive,max_retroactive_days,require_reason,require_attachment,pending_reserve,effective_from,effective_to,is_active,dtadded,addedbyid,addedby,addedbyname,addedbynamear,omitted) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,NOW(),?,?,?,?,0)",
 
-        q("INSERT INTO " . table('att_permission_policies') . " (rguid,type_id,name_ar,name_en,description_ar,description_en,scope_type,scope_id,limit_unit,period_type,max_requests,max_minutes,max_days,max_single_request,minimum_notice,allow_retroactive,max_retroactive_days,require_reason,require_attachment,pending_reserve,effective_from,effective_to,is_active,dtadded,addedbyid,addedby,addedbyname,addedbynamear,omitted) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,NOW(),?,?,?,?,0)",
-
-            [$rguid,$typeId,$nameAr,$nameEn,$descAr,$descEn,$scopeType,$scopeId,$limitUnit,$periodType,$maxRequests,$maxMinutes,$maxDays,$maxSingleRequest,$minimumNotice,$allowRetroactive,$maxRetroactiveDays,$requireReason,$requireAttachment,$pendingReserve,$effectiveFrom,$effectiveTo,$isActive,$u ? $u['id'] : 1,$u ? $u['username'] : 'System',$an,$an]);
+            [$typeId,$nameAr,$nameEn,$descAr,$descEn,$scopeType,$scopeId,$limitUnit,$periodType,$maxRequests,$maxMinutes,$maxDays,$maxSingleRequest,$minimumNotice,$allowRetroactive,$maxRetroactiveDays,$requireReason,$requireAttachment,$pendingReserve,$effectiveFrom,$effectiveTo,$isActive,$u ? $u['id'] : 1,$u ? $u['username'] : 'System',$an,$an]);
 
     } else {
 

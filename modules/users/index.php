@@ -46,6 +46,11 @@ function module_users_before_save(&$data, $isAdd, $id = 0, $old = []) {
     foreach (['otp_enabled','is_admin','is_superadmin'] as $k) {
         $data[$k] = !empty($data[$k]) ? 1 : 0;
     }
+    // OTP needs a secret to be effective at login: generate one when an
+    // administrator enables OTP without providing a secret.
+    if (!empty($data['otp_enabled']) && trim((string)($data['otp_secret'] ?? '')) === '') {
+        $data['otp_secret'] = otp_generate_secret();
+    }
     // permissionid is legacy; multi-select permissions live in uhr_user_permissions
     $data['permissionid'] = null;
 }

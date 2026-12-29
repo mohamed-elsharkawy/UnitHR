@@ -427,15 +427,15 @@ if ($action === 'add') {
         $label = $isAr ? $d['degreenamear'] : $d['degreename'];
         $degOpts .= '<option value="' . htmlspecialchars($d['id']) . '" data-group="' . htmlspecialchars($g) . '">' . htmlspecialchars($label, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') . '</option>';
     }
-    echo '<script>window.UHR_INIT_DEGREE = ' . json_encode($row['currentdegreeid'] !== null ? (int)$row['currentdegreeid'] : null) . ';</script>';
+    echo '<script>window.UHR_INIT_DEGREE = ' . json_encode(isset($row['currentdegreeid']) ? (int)$row['currentdegreeid'] : null) . ';</script>';
     echo '<div class="mb-3"><label class="form-label">' . ($isAr ? 'مجموعة الموظفين' : 'Employee Group') . '</label>'
         . '<select name="empgroup" id="empgroup_field" class="form-select">'
-        . $opt($groups, 'id', 'empgroupnamear', 'empgroupname', $row['empgroup']) . '</select></div>';
+        . $opt($groups, 'id', 'empgroupnamear', 'empgroupname', $row['empgroup'] ?? null) . '</select></div>';
     echo '<div class="mb-3"><label class="form-label">' . ($isAr ? 'الدرجة الوظيفية' : 'Job Degree') . '</label>'
         . '<select name="currentdegreeid" id="degree_field" class="form-select" data-no-s2-init="1">' . $degOpts . '</select></div>';
     echo '<div class="mb-3"><label class="form-label">' . ($isAr ? 'نوع الموظف' : 'Employee Type') . '</label>'
         . '<select name="emptypeid" class="form-select">'
-        . $opt($types, 'id', 'emptypenamear', 'emptypename', $row['emptypeid']) . '</select></div>';
+        . $opt($types, 'id', 'emptypenamear', 'emptypename', $row['emptypeid'] ?? null) . '</select></div>';
     echo <<<'JS'
 <script>
 (function(){
@@ -546,7 +546,7 @@ if ($action === 'edit' && $id && $row) {
     echo '<script>window.UHR_DEGREES = ' . json_encode(array_map(function($d){return ['id'=>(int)$d['id'],'name'=>$d['degreename'],'nameAr'=>$d['degreenamear'],'group'=>($d['employeesgroup_id'] !== null ? (int)$d['employeesgroup_id'] : null)];}, $degrees), JSON_UNESCAPED_UNICODE) . '; window.UHR_INIT_DEGREE = ' . json_encode($row['currentdegreeid'] !== null ? (int)$row['currentdegreeid'] : null) . ';</script>';
     echo '<div class="mb-3"><label class="form-label">'.($isAr?'مجموعة الموظفين':'Employee Group').'</label>'
         .'<select name="empgroup" id="empgroup_field" class="form-select">'
-        . $opt($groups, 'id', 'empgroupnamear', 'empgroupname', $row['empgroup']) . '</select></div>';
+        . $opt($groups, 'id', 'empgroupnamear', 'empgroupname', $row['empgroup'] ?? null) . '</select></div>';
     $degOpts = '<option value="">-- ' . ($isAr ? 'اختر' : 'Select') . ' --</option>';
     foreach ($degrees as $d) {
         $g = $d['employeesgroup_id'] ?? '';
@@ -557,7 +557,7 @@ if ($action === 'edit' && $id && $row) {
         .'<select name="currentdegreeid" id="degree_field" class="form-select" data-no-s2-init="1">' . $degOpts . '</select></div>';
     echo '<div class="mb-3"><label class="form-label">'.($isAr?'نوع الموظف':'Employee Type').'</label>'
         .'<select name="emptypeid" class="form-select">'
-        . $opt($types, 'id', 'emptypenamear', 'emptypename', $row['emptypeid']) . '</select></div>';
+        . $opt($types, 'id', 'emptypenamear', 'emptypename', $row['emptypeid'] ?? null) . '</select></div>';
 echo <<<'JS'
 <script>
 (function(){

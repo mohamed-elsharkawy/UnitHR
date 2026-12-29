@@ -24,8 +24,11 @@ if ($action === 'open' && $id) {
     if ($n) {
         notifications_mark_read($id, $uid);
         $link = trim((string)($n['link'] ?? ''));
-        $link = str_replace(["\r", "\n"], '', $link);
-        if ($link !== '' && (strpos($link, '') === 0 || strpos($link, '?') === 0)) {
+        $link = str_replace(["\r", "\n", '\\'], '', $link);
+        // Only same-site relative links: never redirect to another host.
+        if ($link !== '' && (strpos($link, '?') === 0
+            || (strpos($link, '/') === 0 && strpos($link, '//') !== 0)
+            || strpos($link, './') === 0)) {
             header('Location: ' . $link);
             exit;
         }

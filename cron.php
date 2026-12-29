@@ -17,6 +17,16 @@ require_once __DIR__ . '/includes/db.php';
 require_once __DIR__ . '/includes/helpers.php';
 require_once __DIR__ . '/includes/module_sync.php';
 
+// Web access is restricted to a signed-in SuperAdmin; scheduled jobs use CLI.
+if (PHP_SAPI !== 'cli') {
+    require_once __DIR__ . '/includes/auth.php';
+    require_login();
+    if (!is_superadmin()) {
+        http_response_code(403);
+        exit('Forbidden');
+    }
+}
+
 try {
     $stats = sync_modules_to_db();
 } catch (Throwable $e) {
